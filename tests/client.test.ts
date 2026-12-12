@@ -6,8 +6,8 @@ import { Device, type Device as DeviceType } from '../src/devices.js';
 import { Type } from '../src/constants/index.js';
 import { encode, decodeHeader, type Header } from '../src/wire.js';
 import type { Command } from '../src/commands/index.js';
-import { GetPower, GetService, GetColor, GetColorZones, SetPower } from '../src/commands/index.js';
-import { UnhandledCommandError, TimeoutError, ValidationError, SequenceExhaustionError, DecodeError } from '../src/errors.js';
+import { GetPower, GetService, GetColor, GetColorZones, Get64, SetPower } from '../src/commands/index.js';
+import { DisposedClientError, UnhandledCommandError, TimeoutError, ValidationError, SequenceExhaustionError, DecodeError } from '../src/errors.js';
 
 describe('client', () => {
   const sharedDevice = Device({
@@ -651,6 +651,37 @@ describe('client', () => {
     client.dispose();
   });
 
+  test('disposing from a payload getter prevents transmission', async () => {
+    let sends = 0;
+    const client = Client({ router: Router({ onSend() { sends++; } }) });
+    const command = {
+      ...GetPower(),
+      get payload() {
+        client.dispose();
+        return new Uint8Array(0);
+      },
+    };
+    await assert.rejects(client.send(command, sharedDevice, { timeoutMs: 0 }), DisposedClientError);
+    assert.equal(sends, 0);
+  });
+
+  test('fire-and-forget sends also honor disposal during command preparation', () => {
+    let sends = 0;
+    const router = Router({ onSend() { sends++; } });
+    for (const method of ['broadcast', 'sendUnacknowledged'] as const) {
+      const client = Client({ router });
+      const command = {
+        ...GetPower(),
+        get payload() {
+          client.dispose();
+          return new Uint8Array(0);
+        },
+      };
+      assert.throws(() => client[method](command, sharedDevice), DisposedClientError);
+    }
+    assert.equal(sends, 0);
+  });
+
   test('an abort raised by caller code inside send() is honored', async () => {
     // A payload getter (or createDecoder) runs after the up-front aborted
     // check and before any abort listener exists.
@@ -1239,6 +1270,49 @@ describe('client', () => {
       assert.equal(error, customError);
     }
 
+    client.dispose();
+  });
+
+  test('both mode stops collecting after onResponse returns false even when the ack arrives last', async () => {
+    const seen: number[] = [];
+    const router = Router({
+      onSend(message) {
+        const { source, target, sequence } = decodeHeader(message);
+        for (const index of [0, 1]) {
+          const payload = new Uint8Array(517);
+          payload[0] = index;
+          router.receive(encode(false, source, target, false, false, sequence, Type.State64, payload));
+        }
+        router.receive(encode(false, source, target, false, false, sequence, Type.Acknowledgement));
+      },
+    });
+    const client = Client({ router });
+    const command = Get64({
+      tileIndex: 0,
+      tileCount: 2,
+      onResponse(tile) {
+        seen.push(tile.tileIndex);
+        return false;
+      },
+    });
+    const result = await client.send(command, sharedDevice, { responseMode: 'both' });
+    assert.deepStrictEqual(seen, [0]);
+    assert.deepStrictEqual(result.map(tile => tile.tileIndex), [0]);
+    client.dispose();
+  });
+
+  test('both mode keeps the first decoded response until the ack arrives', async () => {
+    const router = Router({
+      onSend(message) {
+        const { source, target, sequence } = decodeHeader(message);
+        for (const power of [0, 255]) {
+          router.receive(encode(false, source, target, false, false, sequence, Type.StatePower, new Uint8Array([power, power])));
+        }
+        router.receive(encode(false, source, target, false, false, sequence, Type.Acknowledgement));
+      },
+    });
+    const client = Client({ router });
+    assert.equal(await client.send(GetPower(), sharedDevice, { responseMode: 'both' }), 0);
     client.dispose();
   });
 

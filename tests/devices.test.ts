@@ -29,6 +29,21 @@ describe('devices', () => {
     assert.equal(devices.has('d073d5aa0001'), false);
   });
 
+  test('a custom decoder can register an uppercase serial and update it in lowercase', async () => {
+    const devices = Devices();
+    const message = received('d073d5aa0001');
+    const upper = message.serialNumber.toUpperCase();
+    const pending = devices.waitFor(message.serialNumber, { timeoutMs: 100 });
+    const device = devices.register(56700, '10.0.0.1', { ...message, serialNumber: upper });
+    assert.strictEqual(await pending, device);
+    assert.strictEqual(devices.get(upper), device);
+    assert.strictEqual(devices.register(56700, '10.0.0.2', message), device);
+    assert.equal(devices.size, 1);
+    assert.equal(device?.address, '10.0.0.2');
+    assert.equal(devices.remove(upper), true);
+    assert.equal(devices.size, 0);
+  });
+
   test('Device rejects a serial number that disagrees with target', () => {
     const target = new Uint8Array([0xd0, 0x73, 0xd5, 0x00, 0x00, 0x02]);
     assert.throws(
@@ -834,6 +849,24 @@ describe('devices subscribe', () => {
     devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
     // 'second' was unsubscribed during dispatch before running, so it is skipped.
     expect(events).toEqual(['first:d073d5aa0001']);
+  });
+
+  test('replacing a pending listener during dispatch takes effect on the next event', () => {
+    const devices = Devices();
+    const events: string[] = [];
+    const unsubscribeFirst = devices.subscribe({
+      onAdded() {
+        events.push('first');
+        unsubscribeFirst();
+        unsubscribeSecond();
+        devices.subscribe({ onAdded() { events.push('replacement'); } });
+      },
+    });
+    const unsubscribeSecond = devices.subscribe({ onAdded() { events.push('second'); } });
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    expect(events).toEqual(['first']);
+    devices.register(56700, '10.0.0.2', received('d073d5aa0002'));
+    expect(events).toEqual(['first', 'replacement']);
   });
 
   test('a handler that unsubscribes itself still completes the in-progress event but not the next', () => {

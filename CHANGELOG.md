@@ -160,6 +160,10 @@ The rest are behaviour changes.
   including after a receive error, which ends Deno's reception for good.
   Before, those sends went out asynchronously and failures only reached
   `onSocketError`. This matches `node:dgram` on a closed socket.
+- `SendOptions<'response'>` and other definite modes now require the
+  corresponding `responseMode` field. Use `SendOptions<'response' | undefined>`
+  if the override is optional. In that case, `send()` includes the command's
+  default result in its return type. `SendOptions` is now a type alias.
 
 ### Added
 
@@ -189,6 +193,15 @@ The rest are behaviour changes.
 
 ### Fixed
 
+- In `'both'` mode, `send()` keeps the first complete response while waiting
+  for the acknowledgement. Later packets cannot change that result or call
+  `onResponse` again after it returned `false`.
+- Disposing a client during command preparation prevents transmission.
+  `send()` rejects with `DisposedClientError` even with timeouts disabled.
+- `devices.register()` matches mixed-case serial numbers from custom decoders
+  to existing devices and pending `waitFor()` calls.
+- A listener added during event dispatch waits for the next event even if
+  another listener was removed during the same dispatch.
 - An `'ack-only'` exchange no longer decodes the State packet a device sends
   anyway (Get messages are always answered), so a failing decoder or a
   throwing `onResponse` callback can no longer reject a call that only asked
