@@ -331,10 +331,11 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
    * it could never correlate — use `sendUnacknowledged()` for it).
    *
    * The overloads, in order: a {@link Command} with a definite
-   * `responseMode`; a {@link Command} with the mode optional or omitted; an
-   * {@link AckOnlyCommand}, which only takes `'ack-only'`; and either kind
-   * at once (a mixed list, a wrapper for every command), which only takes
-   * `'ack-only'` because some member may have no decoder.
+   * `responseMode`; a {@link Command} with the mode optional or omitted; any
+   * command at all with a definite `'ack-only'`, which needs no decoder and
+   * always resolves `void`; and an {@link AckOnlyCommand}, or it and
+   * {@link Command} at once (a mixed list, a wrapper for every command),
+   * with the mode `'ack-only'` or omitted.
    */
   send<T, Default extends ResponseMode = 'response', Override extends ResponseMode = ResponseMode>(
     command: Command<T, Default>,
@@ -346,7 +347,7 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
     device: Device,
     options?: SendOptions<Override | undefined>,
   ): ModeReturn<T, Default | Exclude<Override, undefined>>;
-  send(command: AckOnlyCommand, device: Device, options?: SendOptions<'ack-only' | undefined>): Promise<void>;
+  send(command: CommandFields<unknown, ResponseMode>, device: Device, options: SendOptions<'ack-only'>): Promise<void>;
   send<T, Default extends ResponseMode = 'response'>(
     command: Command<T, Default> | AckOnlyCommand,
     device: Device,
@@ -459,7 +460,7 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
 
   // Only a required override can exclude the command default from the
   // result type. The second overload covers optional modes and options; the
-  // last two cover commands with no decoder (see Client.send).
+  // last two cover commands that may have no decoder (see Client.send).
   function exchange<T, Default extends ResponseMode = 'response', Override extends ResponseMode = ResponseMode>(
     command: Command<T, Default>,
     device: Device,
@@ -470,7 +471,7 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
     device: Device,
     options?: SendOptions<Override | undefined>,
   ): ModeReturn<T, Default | Exclude<Override, undefined>>;
-  function exchange(command: AckOnlyCommand, device: Device, options?: SendOptions<'ack-only' | undefined>): Promise<void>;
+  function exchange(command: CommandFields<unknown, ResponseMode>, device: Device, options: SendOptions<'ack-only'>): Promise<void>;
   function exchange<T, Default extends ResponseMode = 'response'>(
     command: Command<T, Default> | AckOnlyCommand,
     device: Device,

@@ -856,7 +856,7 @@ describe('client', () => {
         },
       }),
     });
-    await ackClient.send({ type: 1234, defaultResponseMode: 'ack-only' }, sharedDevice);
+    await ackClient.send({ type: 1234 }, sharedDevice, { responseMode: 'ack-only' });
     assert.equal(sent, 1);
   });
 

@@ -165,6 +165,21 @@ declare const maybeDecodes: CommandFields<number>;
 // @ts-expect-error a decoder that may be absent is not enough
 void client.send(maybeDecodes, device);
 
+// A definite 'ack-only' needs no decoder, whatever the command.
+const bareAck = () => client.send({ type: 9999 }, device, { responseMode: 'ack-only' });
+export type _bareAckIsVoid = Expect<Equal<Awaited<ReturnType<typeof bareAck>>, void>>;
+const maybeAck = () => client.send(maybeDecodes, device, { responseMode: 'ack-only', timeoutMs: 1000 });
+export type _maybeAckIsVoid = Expect<Equal<Awaited<ReturnType<typeof maybeAck>>, void>>;
+// ...and resolves void for every member of a mixed list.
+const everyKindAck = () => everyKind.map((command) => client.send(command, device, { responseMode: 'ack-only' }));
+export type _everyKindAckIsVoid = Expect<Equal<Awaited<ReturnType<typeof everyKindAck>[number]>, void>>;
+const inferredAck = () => [GetColor(), SetReboot()].map((command) => client.send(command, device, { responseMode: 'ack-only' }));
+export type _inferredAckIsVoid = Expect<Equal<Awaited<ReturnType<typeof inferredAck>[number]>, void>>;
+// A mode that is only possibly 'ack-only' does not qualify.
+declare const someMode: ResponseMode;
+// @ts-expect-error the mode may need a decoder the command may not have
+void client.send(maybeDecodes, device, { responseMode: someMode });
+
 // --- Fire-and-forget accepts any default mode --------------------------------
 
 // broadcast() and sendUnacknowledged() perform no exchange, so a command's

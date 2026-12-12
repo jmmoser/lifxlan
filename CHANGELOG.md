@@ -173,7 +173,8 @@ The rest are behaviour changes.
   `'ack-only'` for it. What changes for callers:
   - Sending a command that has no decoder in a mode that needs one, such as
     `client.send({ type: 1234 }, device)`, is a compile error. It was a
-    `ValidationError` at runtime only.
+    `ValidationError` at runtime only. Any command can still be sent with an
+    explicit `{ responseMode: 'ack-only' }`, which always resolves `void`.
   - `Command` is a type alias (it cannot be extended by an interface) and no
     longer covers the three commands above. Code that takes every command
     spells it `Command<T, Mode> | AckOnlyCommand`; code that only reads a
