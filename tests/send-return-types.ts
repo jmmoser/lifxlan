@@ -12,7 +12,7 @@
  * ack-only-default command was mistyped as resolving its decoder's payload
  * even though it resolves `undefined` at runtime.
  */
-import type { Client } from '../src/client.js';
+import type { Client, SendOptions } from '../src/client.js';
 import type { Device } from '../src/devices.js';
 import type { LightState } from '../src/wire.js';
 import { SetPower, GetColor } from '../src/commands/index.js';
@@ -57,6 +57,23 @@ export type _setPowerOtherOptionsIsVoid = Expect<Equal<Awaited<ReturnType<typeof
 // An explicit `responseMode: undefined` also means "use the command default".
 const setPowerUndefinedMode = () => client.send(SetPower(true), device, { responseMode: undefined });
 export type _setPowerUndefinedModeIsVoid = Expect<Equal<Awaited<ReturnType<typeof setPowerUndefinedMode>>, void>>;
+
+// A definite override must be present at runtime, including in typed variables.
+// @ts-expect-error omitting responseMode would make SetPower resolve void
+const missingMode: SendOptions<'response'> = { timeoutMs: 1000 };
+void missingMode;
+// @ts-expect-error the generic alone cannot guarantee a number without options
+const withoutOptions: Promise<number> = client.send<number, 'ack-only', 'response'>(SetPower(true), device);
+void withoutOptions;
+const responseOptions: SendOptions<'response'> = { responseMode: 'response' };
+const typedResponse = () => client.send(SetPower(true), device, responseOptions);
+export type _typedResponseIsNumber = Expect<Equal<Awaited<ReturnType<typeof typedResponse>>, number>>;
+declare const optionalOptions: SendOptions<'response'> | undefined;
+const maybeOptions = () => client.send(SetPower(true), device, optionalOptions);
+export type _maybeOptionsIncludesVoid = Expect<Equal<Awaited<ReturnType<typeof maybeOptions>>, number | void>>;
+declare const optionalMode: SendOptions<'response' | undefined>;
+const maybeResponse = () => client.send(SetPower(true), device, optionalMode);
+export type _maybeResponseIncludesVoid = Expect<Equal<Awaited<ReturnType<typeof maybeResponse>>, number | void>>;
 
 // --- Multi-response commands (collect) ---------------------------------------
 

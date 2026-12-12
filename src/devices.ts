@@ -281,15 +281,11 @@ export function Devices(options: DevicesOptions = {}): Devices {
   if (options.onRemoved) removedListeners.add({ fn: options.onRemoved });
 
   function emit(listeners: Set<ListenerRecord>, device: Device) {
-    // Iterate at most the count captured before dispatch — zero allocation, no
-    // per-dispatch copy. A handler subscribed from within a handler is past the
-    // cap, so it isn't seen until the next event (this also stops a
-    // subscribe-in-handler from looping forever); a handler unsubscribed before
-    // it runs is simply skipped.
-    let remaining = listeners.size;
-    if (remaining === 0) return;
-    for (const listener of listeners) {
-      if (remaining-- <= 0) break;
+    // Snapshot membership so a newly subscribed handler cannot replace a
+    // removed one mid-event. Unsubscribing still takes effect immediately.
+    if (listeners.size === 0) return;
+    for (const listener of Array.from(listeners)) {
+      if (!listeners.has(listener)) continue;
       try { listener.fn(device); } catch { /* user callback errors must not corrupt state */ }
     }
   }
@@ -343,11 +339,14 @@ export function Devices(options: DevicesOptions = {}): Devices {
     if (received.header.type !== undefined && !DEVICE_MESSAGE_TYPES.has(received.header.type)) {
       return undefined;
     }
-    const device = registerDevice(received.serialNumber, port, address, received.header.target);
+    // Custom decoders may supply mixed-case hex. Use the same key as
+    // lookup, removal and waitFor() for both maps.
+    const serialNumber = received.serialNumber.toLowerCase();
+    const device = registerDevice(serialNumber, port, address, received.header.target);
 
-    const waiters = deviceResolvers.get(received.serialNumber);
+    const waiters = deviceResolvers.get(serialNumber);
     if (waiters) {
-      deviceResolvers.delete(received.serialNumber);
+      deviceResolvers.delete(serialNumber);
       waiters.forEach((waiter) => {
         try { waiter.resolve(device); } catch { /* one resolver throwing must not block others */ }
       });

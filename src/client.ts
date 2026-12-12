@@ -171,7 +171,9 @@ function registerHandler(
       // device sends anyway (Get messages are always answered) is not
       // decoded: a failing decoder or a throwing onResponse callback must
       // not reject a call that only asked for the acknowledgement.
-      if (ackMode === 'ack-only') {
+      // In 'both' mode a complete response can precede the ack. Keep the
+      // first result and never call a completed collector again.
+      if (ackMode === 'ack-only' || receivedResponse) {
         return;
       }
 
@@ -203,15 +205,6 @@ function registerHandler(
 }
 
 /**
- * Resolves the effective response mode for a call: an explicit override wins;
- * otherwise (the option was omitted, so `Override` is `undefined`) the
- * command's own default mode is used. This mirrors the runtime resolution in
- * send() (`options?.responseMode ?? command.defaultResponseMode`).
- */
-type ResolveMode<Override extends ResponseMode | undefined, Default extends ResponseMode> =
-  Override extends ResponseMode ? Override : Default;
-
-/**
  * Maps a resolved response mode to the awaited result of send(): an 'ack-only'
  * exchange resolves with no response data, every other mode resolves the
  * decoded payload. Keeping this aligned with the runtime prevents the static
@@ -229,7 +222,12 @@ type ModeReturn<T, Mode extends ResponseMode> = Mode extends 'ack-only' ? Promis
  */
 type RequestableModes<T> = [T] extends [void] ? 'ack-only' : ResponseMode;
 
-export interface SendOptions<A extends ResponseMode | undefined = ResponseMode | undefined> {
+/**
+ * Use a specific mode such as `SendOptions<'response'>` to require that
+ * override. Include `undefined` in the mode when the command default is
+ * also possible.
+ */
+export type SendOptions<A extends ResponseMode | undefined = ResponseMode | undefined> = {
   /**
    * Overrides the exchange for this call. Omit it to use the command's own
    * default — Get commands wait for the response data packet, Set commands
@@ -263,8 +261,7 @@ export interface SendOptions<A extends ResponseMode | undefined = ResponseMode |
    * if provided) settles the promise.
    */
   timeoutMs?: number;
-}
-
+} & (undefined extends A ? unknown : { responseMode: A });
 
 /** Where a {@link Client.broadcast} goes. */
 export interface BroadcastOptions {
@@ -329,7 +326,7 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
   sendUnacknowledged<T>(command: Command<T, ResponseMode>, device: Device): void;
   /**
    * Sends a command to a device and resolves with its reply, per the
-   * response mode (see {@link SendOptions.responseMode}).
+   * response mode (see {@link SendOptions}).
    *
    * Never throws synchronously: every failure surfaces as a rejected promise,
    * so fan-outs like `Promise.all(devices.map(...))` observe all failures
@@ -343,11 +340,16 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
    * whose target is all zeros (its reply carries the device's real serial, so
    * it could never correlate — use `sendUnacknowledged()` for it).
    */
+  send<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> = RequestableModes<T>>(
+    command: Command<T, Default>,
+    device: Device,
+    options: SendOptions<Override>,
+  ): ModeReturn<T, Override>;
   send<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> | undefined = undefined>(
     command: Command<T, Default>,
     device: Device,
-    options?: SendOptions<Override>,
-  ): ModeReturn<T, ResolveMode<Override, Default>>;
+    options?: SendOptions<Override | undefined>,
+  ): ModeReturn<T, Default | Exclude<Override, undefined>>;
 }
 
 /**
@@ -453,15 +455,18 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
     }
   }
 
-  // The overload carries the public contract (see Client.send); the
-  // implementation signature below is deliberately loose. A conditional
-  // return type cannot be produced from inside a generic body without an
-  // assertion, and an overload states the same thing without one.
+  // Only a required override can exclude the command default from the
+  // result type. The second overload covers optional modes and options.
+  function exchange<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> = RequestableModes<T>>(
+    command: Command<T, Default>,
+    device: Device,
+    options: SendOptions<Override>,
+  ): ModeReturn<T, Override>;
   function exchange<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> | undefined = undefined>(
     command: Command<T, Default>,
     device: Device,
-    options?: SendOptions<Override>,
-  ): ModeReturn<T, ResolveMode<Override, Default>>;
+    options?: SendOptions<Override | undefined>,
+  ): ModeReturn<T, Default | Exclude<Override, undefined>>;
   function exchange(
     command: Command<unknown, ResponseMode>,
     device: Device,
@@ -568,6 +573,10 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
         throw abortReason(signal);
       }
 
+      // A getter or collect() may also have disposed the client, removing
+      // the handler that would route this exchange's reply.
+      if (disposed) throw new DisposedClientError(source);
+
       pendingSerial = serialNumber;
       pendingBySequence = responseHandlerMap.get(serialNumber);
       if (!pendingBySequence) {
@@ -645,35 +654,37 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
         command.payload,
       );
 
-      router.send(bytes, options?.port ?? PORT, options?.address ?? BROADCAST_ADDRESS);
+      const port = options?.port ?? PORT;
+      const address = options?.address ?? BROADCAST_ADDRESS;
+      if (disposed) throw new DisposedClientError(source);
+      router.send(bytes, port, address);
     },
     sendUnacknowledged<T>(command: Command<T, ResponseMode>, device: Device) {
       if (disposed) throw new DisposedClientError(source);
 
-      const sequence = nextFreeSequence(device.serialNumber);
+      const { serialNumber, target, port, address } = device;
+      const { type, payload } = command;
+      if (disposed) throw new DisposedClientError(source);
+
+      const sequence = nextFreeSequence(serialNumber);
       if (sequence === undefined) {
-        throw new SequenceExhaustionError(device.serialNumber);
+        throw new SequenceExhaustionError(serialNumber);
       }
 
       const bytes = encode(
         false,
         source,
-        device.target,
+        target,
         false,
         false,
         sequence,
-        command.type,
-        command.payload,
+        type,
+        payload,
       );
 
-      router.send(bytes, device.port, device.address, device.serialNumber);
+      router.send(bytes, port, address, serialNumber);
     },
-    // See Client.send for the contract (never throws synchronously). The
-    // parameters are typed by the interface's signature (contextually), so
-    // its type parameters flow straight into exchange()'s overload.
-    send(command, device, options) {
-      return exchange(command, device, options);
-    },
+    send: exchange,
   };
 
   return client;
