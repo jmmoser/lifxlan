@@ -829,11 +829,15 @@ describe('client', () => {
       router: Router({ onSend() {} }),
     });
 
+    // Both are compile errors for typed callers; the runtime check is for
+    // untyped ones.
     await assert.rejects(
+      // @ts-expect-error no decoder, and the default mode is 'response'
       client.send({ type: 1234 }, sharedDevice),
       (error: unknown) => Error.isError(error) && error.name === 'ValidationError',
     );
     await assert.rejects(
+      // @ts-expect-error no decoder to satisfy 'both'
       client.send({ type: 1234 }, sharedDevice, { responseMode: 'both' }),
       (error: unknown) => Error.isError(error) && error.name === 'ValidationError',
     );

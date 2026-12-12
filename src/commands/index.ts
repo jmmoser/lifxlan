@@ -7,7 +7,7 @@ export type Decoder<OutputType> = (payload: Uint8Array, type: number) => OutputT
 
 /**
  * Assembles a result that spans several response packets. A command's
- * {@link Command.collect} creates one per `send()`, so each exchange owns
+ * {@link CommandFields.collect} creates one per `send()`, so each exchange owns
  * its accumulation state.
  */
 export interface Collector<OutputType> {
@@ -33,11 +33,17 @@ export interface Collector<OutputType> {
  * - `'both'`: set both flags and wait for both packets
  *
  * Omitting the per-call `responseMode` option in send() uses the command's
- * {@link Command.defaultResponseMode}.
+ * {@link CommandFields.defaultResponseMode}.
  */
 export type ResponseMode = 'ack-only' | 'response' | 'both';
 
-export interface Command<OutputType, Mode extends ResponseMode = 'response'> {
+/**
+ * The fields of any command. A command is one of two shapes built on these:
+ * a {@link Command}, which can decode a reply, or an {@link AckOnlyCommand},
+ * which has none. Use this type directly only for code that reads a
+ * command without waiting on its reply (as `sendUnacknowledged()` does).
+ */
+export interface CommandFields<OutputType, Mode extends ResponseMode = 'response'> {
   type: number;
   payload?: Uint8Array;
   /**
@@ -75,6 +81,29 @@ export interface Command<OutputType, Mode extends ResponseMode = 'response'> {
    */
   defaultResponseMode?: Mode;
 }
+
+/**
+ * A command send() can request response data from: it has a `decode` (one
+ * reply packet) or a `collect` (a reply spanning packets), so every
+ * {@link ResponseMode} is available. This is the same rule send() applies
+ * at runtime — a mode that waits on response data needs something to decode
+ * it with — stated in the type, so it holds in generic code too.
+ */
+export type Command<OutputType, Mode extends ResponseMode = 'response'> = CommandFields<OutputType, Mode> & (
+  | { decode: Decoder<OutputType> }
+  | { collect: () => Collector<OutputType> }
+);
+
+/**
+ * A command that promises no decoder and is acknowledged by default. The
+ * built-ins with no response packet at all (SetReboot, Set64,
+ * SetUserPosition) are typed this way: the device sends no State message
+ * even with res_required set, so send() accepts only `'ack-only'` for them
+ * and requesting `'response'` or `'both'` is a compile error.
+ *
+ * To accept every command, take `Command<T, Mode> | AckOnlyCommand`.
+ */
+export type AckOnlyCommand = CommandFields<void, 'ack-only'> & { defaultResponseMode: 'ack-only' };
 
 export * from './button.js';
 export * from './device.js';

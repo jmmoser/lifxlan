@@ -27,7 +27,7 @@ import {
 import type { ClientRouter, ReceivedMessage } from './router.js';
 
 import type { Device } from './devices.js';
-import type { Collector, Decoder, Command, ResponseMode } from './commands/index.js';
+import type { AckOnlyCommand, Collector, CommandFields, Decoder, Command, ResponseMode } from './commands/index.js';
 
 export type { ResponseMode } from './commands/index.js';
 
@@ -213,16 +213,6 @@ function registerHandler(
 type ModeReturn<T, Mode extends ResponseMode> = Mode extends 'ack-only' ? Promise<void> : Promise<T>;
 
 /**
- * The response modes a caller may request for a command whose decoded payload
- * is `T`. A `Command<void>` (SetReboot, Set64, SetUserPosition) has no
- * response packet — the protocol documents that no State message is sent even
- * with res_required set — so requesting 'response' or 'both' on one is a
- * compile error rather than a guaranteed timeout. The runtime ValidationError
- * in send() backs this up for untyped callers.
- */
-type RequestableModes<T> = [T] extends [void] ? 'ack-only' : ResponseMode;
-
-/**
  * Use a specific mode such as `SendOptions<'response'>` to require that
  * override. Include `undefined` in the mode when the command default is
  * also possible.
@@ -244,9 +234,9 @@ export type SendOptions<A extends ResponseMode | undefined = ResponseMode | unde
    * a change took effect, wait for the ack and follow up with the matching
    * Get command.
    *
-   * Commands with no response packet at all (`Command<void>` — SetReboot,
-   * Set64, SetUserPosition) only accept 'ack-only' here; requesting a
-   * response from them is a compile error.
+   * Commands with no decoder (`AckOnlyCommand` — SetReboot, Set64,
+   * SetUserPosition, which have no response packet at all) only accept
+   * 'ack-only' here; requesting a response from them is a compile error.
    */
   responseMode?: A;
   /**
@@ -312,7 +302,7 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
    * regardless of its default response mode, since no exchange is
    * performed.
    */
-  broadcast<T>(command: Command<T, ResponseMode>, options?: BroadcastOptions): void;
+  broadcast(command: CommandFields<unknown, ResponseMode>, options?: BroadcastOptions): void;
   /**
    * Fire-and-forget to one device: no acknowledgement or response is
    * requested and delivery is not confirmed. Use it for high-rate updates
@@ -323,7 +313,7 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
    * sequence space with `send()` and skips sequence numbers still held by
    * in-flight exchanges, throwing SequenceExhaustionError if none is free.
    */
-  sendUnacknowledged<T>(command: Command<T, ResponseMode>, device: Device): void;
+  sendUnacknowledged(command: CommandFields<unknown, ResponseMode>, device: Device): void;
   /**
    * Sends a command to a device and resolves with its reply, per the
    * response mode (see {@link SendOptions}).
@@ -339,17 +329,30 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
    * decoder for, a `timeoutMs` that is not a non-negative number, or a device
    * whose target is all zeros (its reply carries the device's real serial, so
    * it could never correlate — use `sendUnacknowledged()` for it).
+   *
+   * The overloads, in order: a {@link Command} with a definite
+   * `responseMode`; a {@link Command} with the mode optional or omitted; any
+   * command at all with a definite `'ack-only'`, which needs no decoder and
+   * always resolves `void`; and an {@link AckOnlyCommand}, or it and
+   * {@link Command} at once (a mixed list, a wrapper for every command),
+   * with the mode `'ack-only'` or omitted.
    */
-  send<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> = RequestableModes<T>>(
+  send<T, Default extends ResponseMode = 'response', Override extends ResponseMode = ResponseMode>(
     command: Command<T, Default>,
     device: Device,
     options: SendOptions<Override>,
   ): ModeReturn<T, Override>;
-  send<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> | undefined = undefined>(
+  send<T, Default extends ResponseMode = 'response', Override extends ResponseMode | undefined = undefined>(
     command: Command<T, Default>,
     device: Device,
     options?: SendOptions<Override | undefined>,
   ): ModeReturn<T, Default | Exclude<Override, undefined>>;
+  send(command: CommandFields<unknown, ResponseMode>, device: Device, options: SendOptions<'ack-only'>): Promise<void>;
+  send<T, Default extends ResponseMode = 'response'>(
+    command: Command<T, Default> | AckOnlyCommand,
+    device: Device,
+    options?: SendOptions<'ack-only' | undefined>,
+  ): ModeReturn<T, Default> | Promise<void>;
 }
 
 /**
@@ -456,19 +459,26 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
   }
 
   // Only a required override can exclude the command default from the
-  // result type. The second overload covers optional modes and options.
-  function exchange<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> = RequestableModes<T>>(
+  // result type. The second overload covers optional modes and options; the
+  // last two cover commands that may have no decoder (see Client.send).
+  function exchange<T, Default extends ResponseMode = 'response', Override extends ResponseMode = ResponseMode>(
     command: Command<T, Default>,
     device: Device,
     options: SendOptions<Override>,
   ): ModeReturn<T, Override>;
-  function exchange<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> | undefined = undefined>(
+  function exchange<T, Default extends ResponseMode = 'response', Override extends ResponseMode | undefined = undefined>(
     command: Command<T, Default>,
     device: Device,
     options?: SendOptions<Override | undefined>,
   ): ModeReturn<T, Default | Exclude<Override, undefined>>;
+  function exchange(command: CommandFields<unknown, ResponseMode>, device: Device, options: SendOptions<'ack-only'>): Promise<void>;
+  function exchange<T, Default extends ResponseMode = 'response'>(
+    command: Command<T, Default> | AckOnlyCommand,
+    device: Device,
+    options?: SendOptions<'ack-only' | undefined>,
+  ): ModeReturn<T, Default> | Promise<void>;
   function exchange(
-    command: Command<unknown, ResponseMode>,
+    command: CommandFields<unknown, ResponseMode>,
     device: Device,
     options?: SendOptions,
   ): Promise<unknown> {
@@ -640,7 +650,7 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
     // makes defining this safe — on older runtimes the symbol was undefined
     // and the computed key silently became the string "undefined".
     [Symbol.dispose]: dispose,
-    broadcast<T>(command: Command<T, ResponseMode>, options?: BroadcastOptions) {
+    broadcast(command: CommandFields<unknown, ResponseMode>, options?: BroadcastOptions) {
       if (disposed) throw new DisposedClientError(source);
 
       const bytes = encode(
@@ -659,7 +669,7 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
       if (disposed) throw new DisposedClientError(source);
       router.send(bytes, port, address);
     },
-    sendUnacknowledged<T>(command: Command<T, ResponseMode>, device: Device) {
+    sendUnacknowledged(command: CommandFields<unknown, ResponseMode>, device: Device) {
       if (disposed) throw new DisposedClientError(source);
 
       const { serialNumber, target, port, address } = device;
