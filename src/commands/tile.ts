@@ -2,7 +2,7 @@ import * as Encoding from '../wire.js';
 import { Type, TileEffectSkyType } from '../constants/index.js';
 import { ValidationError } from '../errors.js';
 import type { TileEffectType } from '../constants/index.js';
-import type { Collector, Command } from './index.js';
+import type { AckOnlyCommand, Collector, Command } from './index.js';
 
 /** The pixel-grid row width of every current LIFX tile device. */
 const TILE_WIDTH = 8;
@@ -119,11 +119,10 @@ export function Get64(options: Get64Options) {
   } satisfies Command<Encoding.State64[], 'response'>;
 }
 
-// The declared Command<void, ...> return type (rather than `satisfies`) is
-// what lets send() reject responseMode 'response'/'both' at compile time:
-// with no decoder to infer from, only the annotation carries `void` to the
-// call site.
-export function SetUserPosition(tileIndex: number, userX: number, userY: number): Command<void, 'ack-only'> & { payload: Uint8Array } {
+// The declared AckOnlyCommand return type (rather than `satisfies`) is what
+// lets send() reject responseMode 'response'/'both' at compile time: the
+// annotation carries the 'ack-only' restriction to the call site.
+export function SetUserPosition(tileIndex: number, userX: number, userY: number): AckOnlyCommand & { payload: Uint8Array } {
   return {
     type: Type.SetUserPosition,
     payload: Encoding.encodeSetUserPosition(tileIndex, userX, userY),
@@ -152,11 +151,10 @@ export interface Set64Options {
   colors: readonly Encoding.Color[];
 }
 
-// The declared Command<void, ...> return type (rather than `satisfies`) is
-// what lets send() reject responseMode 'response'/'both' at compile time:
-// with no decoder to infer from, only the annotation carries `void` to the
-// call site.
-export function Set64(options: Set64Options): Command<void, 'ack-only'> & { payload: Uint8Array } {
+// The declared AckOnlyCommand return type (rather than `satisfies`) is what
+// lets send() reject responseMode 'response'/'both' at compile time: the
+// annotation carries the 'ack-only' restriction to the call site.
+export function Set64(options: Set64Options): AckOnlyCommand & { payload: Uint8Array } {
   return {
     type: Type.Set64,
     payload: Encoding.encodeSet64(

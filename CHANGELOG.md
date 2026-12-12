@@ -164,6 +164,14 @@ The rest are behaviour changes.
   corresponding `responseMode` field. Use `SendOptions<'response' | undefined>`
   if the override is optional. In that case, `send()` includes the command's
   default result in its return type. `SendOptions` is now a type alias.
+- Which response modes `send()` accepts for a command is now carried by a
+  third `Command` type parameter (`Command<Output, Default, Modes>`, every
+  mode by default) instead of being computed from `Output` being `void`.
+  SetReboot, Set64 and SetUserPosition return the new `AckOnlyCommand`
+  (`Command<void, 'ack-only', 'ack-only'>`) and still reject `'response'`
+  and `'both'` at compile time. A custom command annotated as
+  `Command<void, 'ack-only'>` no longer does; annotate it `AckOnlyCommand`
+  to keep the compile error (the runtime `ValidationError` is unchanged).
 
 ### Added
 
@@ -193,6 +201,11 @@ The rest are behaviour changes.
 
 ### Fixed
 
+- A function generic over a command's output can forward options to
+  `send()` or force a response mode:
+  `<T>(command: Command<T>, options?: SendOptions) => client.send(command, device, options)`
+  failed to compile because the accepted modes were a conditional on `T`,
+  which stays unresolved inside such a function.
 - In `'both'` mode, `send()` keeps the first complete response while waiting
   for the acknowledgement. Later packets cannot change that result or call
   `onResponse` again after it returned `false`.

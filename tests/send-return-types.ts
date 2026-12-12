@@ -15,6 +15,7 @@
 import type { Client, SendOptions } from '../src/client.js';
 import type { Device } from '../src/devices.js';
 import type { LightState } from '../src/wire.js';
+import type { Command, ResponseMode } from '../src/commands/index.js';
 import { SetPower, GetColor } from '../src/commands/index.js';
 
 /** True iff X and Y are the exact same type. */
@@ -93,7 +94,7 @@ export type _getTilesIsFrameArray = Expect<Equal<Awaited<ReturnType<typeof getTi
 // --- Commands with no response packet ---------------------------------------
 
 // The protocol documents SetReboot, Set64, and SetUserPosition as having no
-// response packet even with res_required set. They are Command<void>, so
+// response packet even with res_required set. They are AckOnlyCommand, so
 // requesting 'response' or 'both' is a compile error — the request can never
 // be satisfied and would otherwise ride to a guaranteed timeout.
 import { SetReboot } from '../src/commands/device.js';
@@ -113,6 +114,33 @@ void client.send(SetReboot(), device, { responseMode: 'response' });
 void client.send(Set64({ tileIndex: 0, width: 8, colors: [] }), device, { responseMode: 'both' });
 // @ts-expect-error SetUserPosition has no response packet to wait for
 void client.send(SetUserPosition(0, 0, 0), device, { responseMode: 'response' });
+
+// --- Generic wrappers --------------------------------------------------------
+
+// The accepted modes come from the command's own type, not from a conditional
+// on its output type, so code generic over the output can forward options or
+// force a mode. (A conditional on T stays unresolved inside such a function
+// and rejects every mode but 'ack-only'.)
+const forward = <T>(command: Command<T>, options?: SendOptions) => client.send(command, device, options);
+export type _forwardIncludesVoid = Expect<Equal<Awaited<ReturnType<typeof forward<number>>>, number | void>>;
+
+const forceBoth = <T, D extends ResponseMode>(command: Command<T, D>) => client.send(command, device, { responseMode: 'both' });
+const forcedBoth = () => forceBoth(SetPower(true));
+export type _forcedBothIsNumber = Expect<Equal<Awaited<ReturnType<typeof forcedBoth>>, number>>;
+
+const withMode = <T, M extends ResponseMode>(command: Command<T, ResponseMode>, responseMode: M) => client.send(command, device, { responseMode });
+const withAckOnly = () => withMode(GetColor(), 'ack-only');
+export type _withAckOnlyIsVoid = Expect<Equal<Awaited<ReturnType<typeof withAckOnly>>, void>>;
+
+// A wrapper that also forwards the command's mode restriction keeps the
+// compile error for commands with no response packet.
+const faithful = <T, D extends ResponseMode, Modes extends ResponseMode, O extends Modes | undefined = undefined>(
+  command: Command<T, D, Modes>,
+  options?: SendOptions<O | undefined>,
+) => client.send(command, device, options);
+void faithful(SetReboot(), { responseMode: 'ack-only' });
+// @ts-expect-error SetReboot has no response packet to wait for
+void faithful(SetReboot(), { responseMode: 'response' });
 
 // --- Fire-and-forget accepts any default mode --------------------------------
 

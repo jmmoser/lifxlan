@@ -37,7 +37,7 @@ export interface Collector<OutputType> {
  */
 export type ResponseMode = 'ack-only' | 'response' | 'both';
 
-export interface Command<OutputType, Mode extends ResponseMode = 'response'> {
+export interface Command<OutputType, Mode extends ResponseMode = 'response', Modes extends ResponseMode = ResponseMode> {
   type: number;
   payload?: Uint8Array;
   /**
@@ -74,7 +74,26 @@ export interface Command<OutputType, Mode extends ResponseMode = 'response'> {
    * `'response'`.
    */
   defaultResponseMode?: Mode;
+  /**
+   * Type-level only; never set or read at runtime. Carries `Modes`, the
+   * response modes send() accepts for this command, to the call site. Every
+   * mode by default; a command with no response packet narrows it to
+   * `'ack-only'` (see {@link AckOnlyCommand}). It is a type parameter of
+   * its own, not derived from `OutputType`, so that code generic over
+   * `OutputType` can still call send().
+   */
+  readonly responseModes?: Modes;
 }
+
+/**
+ * A command that has no response packet at all (SetReboot, Set64,
+ * SetUserPosition): the device sends no State message even with
+ * res_required set, so send() accepts only `'ack-only'` for it and
+ * requesting `'response'` or `'both'` is a compile error. A command
+ * annotated as plain `Command<void, 'ack-only'>` is not restricted this way
+ * at compile time; send() still rejects it with a `ValidationError`.
+ */
+export type AckOnlyCommand = Command<void, 'ack-only', 'ack-only'>;
 
 export * from './button.js';
 export * from './device.js';

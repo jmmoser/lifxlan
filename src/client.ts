@@ -213,16 +213,6 @@ function registerHandler(
 type ModeReturn<T, Mode extends ResponseMode> = Mode extends 'ack-only' ? Promise<void> : Promise<T>;
 
 /**
- * The response modes a caller may request for a command whose decoded payload
- * is `T`. A `Command<void>` (SetReboot, Set64, SetUserPosition) has no
- * response packet — the protocol documents that no State message is sent even
- * with res_required set — so requesting 'response' or 'both' on one is a
- * compile error rather than a guaranteed timeout. The runtime ValidationError
- * in send() backs this up for untyped callers.
- */
-type RequestableModes<T> = [T] extends [void] ? 'ack-only' : ResponseMode;
-
-/**
  * Use a specific mode such as `SendOptions<'response'>` to require that
  * override. Include `undefined` in the mode when the command default is
  * also possible.
@@ -244,7 +234,7 @@ export type SendOptions<A extends ResponseMode | undefined = ResponseMode | unde
    * a change took effect, wait for the ack and follow up with the matching
    * Get command.
    *
-   * Commands with no response packet at all (`Command<void>` — SetReboot,
+   * Commands with no response packet at all (`AckOnlyCommand` — SetReboot,
    * Set64, SetUserPosition) only accept 'ack-only' here; requesting a
    * response from them is a compile error.
    */
@@ -339,14 +329,19 @@ export interface Client<R extends ClientRouter = ClientRouter> extends Disposabl
    * decoder for, a `timeoutMs` that is not a non-negative number, or a device
    * whose target is all zeros (its reply carries the device's real serial, so
    * it could never correlate — use `sendUnacknowledged()` for it).
+   *
+   * `Modes` is read straight off the command's type (see
+   * {@link Command.responseModes}) rather than computed from `T`, so a
+   * generic wrapper — `<T>(command: Command<T>, options?: SendOptions) =>
+   * client.send(command, device, options)` — typechecks.
    */
-  send<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> = RequestableModes<T>>(
-    command: Command<T, Default>,
+  send<T, Default extends ResponseMode = 'response', Modes extends ResponseMode = ResponseMode, Override extends Modes = Modes>(
+    command: Command<T, Default, Modes>,
     device: Device,
     options: SendOptions<Override>,
   ): ModeReturn<T, Override>;
-  send<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> | undefined = undefined>(
-    command: Command<T, Default>,
+  send<T, Default extends ResponseMode = 'response', Modes extends ResponseMode = ResponseMode, Override extends Modes | undefined = undefined>(
+    command: Command<T, Default, Modes>,
     device: Device,
     options?: SendOptions<Override | undefined>,
   ): ModeReturn<T, Default | Exclude<Override, undefined>>;
@@ -457,13 +452,13 @@ export function Client<R extends ClientRouter>(options: ClientOptions<R>): Clien
 
   // Only a required override can exclude the command default from the
   // result type. The second overload covers optional modes and options.
-  function exchange<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> = RequestableModes<T>>(
-    command: Command<T, Default>,
+  function exchange<T, Default extends ResponseMode = 'response', Modes extends ResponseMode = ResponseMode, Override extends Modes = Modes>(
+    command: Command<T, Default, Modes>,
     device: Device,
     options: SendOptions<Override>,
   ): ModeReturn<T, Override>;
-  function exchange<T, Default extends ResponseMode = 'response', Override extends RequestableModes<T> | undefined = undefined>(
-    command: Command<T, Default>,
+  function exchange<T, Default extends ResponseMode = 'response', Modes extends ResponseMode = ResponseMode, Override extends Modes | undefined = undefined>(
+    command: Command<T, Default, Modes>,
     device: Device,
     options?: SendOptions<Override | undefined>,
   ): ModeReturn<T, Default | Exclude<Override, undefined>>;
