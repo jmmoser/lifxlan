@@ -119,9 +119,9 @@ export function Get64(options: Get64Options) {
   } satisfies Command<Encoding.State64[], 'response'>;
 }
 
-// The declared AckOnlyCommand return type (rather than `satisfies`) is what
-// lets send() reject responseMode 'response'/'both' at compile time: the
-// annotation carries the 'ack-only' restriction to the call site.
+// The declared AckOnlyCommand return type states that there is no decoder,
+// which is what lets send() reject responseMode 'response'/'both' at compile
+// time.
 export function SetUserPosition(tileIndex: number, userX: number, userY: number): AckOnlyCommand & { payload: Uint8Array } {
   return {
     type: Type.SetUserPosition,
@@ -151,9 +151,9 @@ export interface Set64Options {
   colors: readonly Encoding.Color[];
 }
 
-// The declared AckOnlyCommand return type (rather than `satisfies`) is what
-// lets send() reject responseMode 'response'/'both' at compile time: the
-// annotation carries the 'ack-only' restriction to the call site.
+// The declared AckOnlyCommand return type states that there is no decoder,
+// which is what lets send() reject responseMode 'response'/'both' at compile
+// time.
 export function Set64(options: Set64Options): AckOnlyCommand & { payload: Uint8Array } {
   return {
     type: Type.Set64,

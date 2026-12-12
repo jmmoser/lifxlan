@@ -54,7 +54,7 @@ export {
 } from './errors.js';
 
 /** Commands */
-export type { Command, AckOnlyCommand, Decoder, Collector } from './commands/index.js';
+export type { Command, AckOnlyCommand, CommandFields, Decoder, Collector } from './commands/index.js';
 export {
   GetService,
   GetHostFirmware,

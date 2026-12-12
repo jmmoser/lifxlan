@@ -15,7 +15,7 @@
 import type { Client, SendOptions } from '../src/client.js';
 import type { Device } from '../src/devices.js';
 import type { LightState } from '../src/wire.js';
-import type { Command, ResponseMode } from '../src/commands/index.js';
+import type { AckOnlyCommand, Command, CommandFields, ResponseMode } from '../src/commands/index.js';
 import { SetPower, GetColor } from '../src/commands/index.js';
 
 /** True iff X and Y are the exact same type. */
@@ -117,30 +117,53 @@ void client.send(SetUserPosition(0, 0, 0), device, { responseMode: 'response' })
 
 // --- Generic wrappers --------------------------------------------------------
 
-// The accepted modes come from the command's own type, not from a conditional
-// on its output type, so code generic over the output can forward options or
-// force a mode. (A conditional on T stays unresolved inside such a function
-// and rejects every mode but 'ack-only'.)
+// Whether a command can be asked for response data is a property of its
+// shape (it has decode or collect), not a conditional on its output type, so
+// code generic over the output can forward options or force a mode. (A
+// conditional on T stays unresolved inside such a function and rejects every
+// mode but 'ack-only'.)
 const forward = <T>(command: Command<T>, options?: SendOptions) => client.send(command, device, options);
 export type _forwardIncludesVoid = Expect<Equal<Awaited<ReturnType<typeof forward<number>>>, number | void>>;
 
 const forceBoth = <T, D extends ResponseMode>(command: Command<T, D>) => client.send(command, device, { responseMode: 'both' });
 const forcedBoth = () => forceBoth(SetPower(true));
 export type _forcedBothIsNumber = Expect<Equal<Awaited<ReturnType<typeof forcedBoth>>, number>>;
+// @ts-expect-error SetReboot has no decoder, so it is not a Command
+void forceBoth(SetReboot());
 
 const withMode = <T, M extends ResponseMode>(command: Command<T, ResponseMode>, responseMode: M) => client.send(command, device, { responseMode });
 const withAckOnly = () => withMode(GetColor(), 'ack-only');
 export type _withAckOnlyIsVoid = Expect<Equal<Awaited<ReturnType<typeof withAckOnly>>, void>>;
 
-// A wrapper that also forwards the command's mode restriction keeps the
-// compile error for commands with no response packet.
-const faithful = <T, D extends ResponseMode, Modes extends ResponseMode, O extends Modes | undefined = undefined>(
-  command: Command<T, D, Modes>,
-  options?: SendOptions<O | undefined>,
-) => client.send(command, device, options);
-void faithful(SetReboot(), { responseMode: 'ack-only' });
-// @ts-expect-error SetReboot has no response packet to wait for
-void faithful(SetReboot(), { responseMode: 'response' });
+// A wrapper for every command takes both kinds. It can only forward options
+// that do not ask for response data.
+const sendAny = <T, D extends ResponseMode>(command: Command<T, D> | AckOnlyCommand, options?: SendOptions<undefined>) =>
+  client.send(command, device, options);
+const anyGet = () => sendAny(GetColor());
+export type _anyGetIncludesVoid = Expect<Equal<Awaited<ReturnType<typeof anyGet>>, LightState | void>>;
+const anySet = () => sendAny(SetPower(true));
+export type _anySetIsVoid = Expect<Equal<Awaited<ReturnType<typeof anySet>>, void>>;
+const anyReboot = () => sendAny(SetReboot(), { timeoutMs: 1000 });
+export type _anyRebootIsVoid = Expect<Equal<Awaited<ReturnType<typeof anyReboot>>, void>>;
+
+// A list of every kind of command goes through the same overload.
+const everyKind: (Command<unknown, ResponseMode> | AckOnlyCommand)[] = [GetColor(), SetPower(true), SetReboot()];
+const sendEveryKind = () => everyKind.map((command) => client.send(command, device));
+export type _everyKindIsUnknown = Expect<Equal<Awaited<ReturnType<typeof sendEveryKind>[number]>, unknown>>;
+
+// --- Commands without a decoder ----------------------------------------------
+
+// A custom command with no decoder is an AckOnlyCommand when it says so.
+const customAck = { type: 9999, defaultResponseMode: 'ack-only' } satisfies AckOnlyCommand;
+const sendCustomAck = () => client.send(customAck, device);
+export type _customAckIsVoid = Expect<Equal<Awaited<ReturnType<typeof sendCustomAck>>, void>>;
+// @ts-expect-error no decoder to produce response data with
+void client.send(customAck, device, { responseMode: 'response' });
+// @ts-expect-error no decoder, and the default mode is 'response'
+void client.send({ type: 9999 }, device);
+declare const maybeDecodes: CommandFields<number>;
+// @ts-expect-error a decoder that may be absent is not enough
+void client.send(maybeDecodes, device);
 
 // --- Fire-and-forget accepts any default mode --------------------------------
 
@@ -151,3 +174,6 @@ import { SetColor } from '../src/commands/light.js';
 void client.sendUnacknowledged(SetColor({ hue: 0, saturation: 0, brightness: 0, kelvin: 3500 }), device);
 void client.broadcast(SetColor({ hue: 0, saturation: 0, brightness: 0, kelvin: 3500 }));
 void client.sendUnacknowledged(GetColor(), device);
+// Commands without a decoder too: Set64 is the frame-animation workhorse.
+void client.sendUnacknowledged(Set64({ tileIndex: 0, width: 8, colors: [] }), device);
+void client.broadcast(SetReboot());

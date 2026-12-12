@@ -64,7 +64,7 @@ The package root (`src/index.ts`) contains only passive building blocks. Optiona
 
 The library uses a "bring your own socket" approach - users provide UDP socket implementations for their runtime (or use `lifxlan/node`, which does that wiring with `node:dgram` for Node.js/Bun). The Router handles message routing using source IDs to correlate requests with responses across multiple concurrent clients.
 
-A command is a plain object (`src/commands/index.ts`): `type`, optional `payload`, and either `decode(payload, type)` for a single reply packet or `collect()` returning a per-exchange `Collector` (`add(payload, type)` → done?, `result()`) for replies that span packets. Multi-packet built-ins (`GetColorZones`, `GetExtendedColorZones`, `Get64`) resolve with the assembled result, not the packets.
+A command is a plain object (`src/commands/index.ts`): `type`, optional `payload`, and either `decode(payload, type)` for a single reply packet or `collect()` returning a per-exchange `Collector` (`add(payload, type)` → done?, `result()`) for replies that span packets. Multi-packet built-ins (`GetColorZones`, `GetExtendedColorZones`, `Get64`) resolve with the assembled result, not the packets. The `Command` type requires one of the two; a command with neither (SetReboot, Set64, SetUserPosition) is an `AckOnlyCommand`, which `send()` only accepts in `'ack-only'` mode, and `CommandFields` is the shape both share.
 
 Factories and the types they return share a name (`Router`, `Client`, `Devices`, `Device`, `Products`); there are no `*Instance` types. `devices.get()` is the synchronous lookup, `devices.waitFor()` the async rendezvous.
 

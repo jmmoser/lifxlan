@@ -164,14 +164,23 @@ The rest are behaviour changes.
   corresponding `responseMode` field. Use `SendOptions<'response' | undefined>`
   if the override is optional. In that case, `send()` includes the command's
   default result in its return type. `SendOptions` is now a type alias.
-- Which response modes `send()` accepts for a command is now carried by a
-  third `Command` type parameter (`Command<Output, Default, Modes>`, every
-  mode by default) instead of being computed from `Output` being `void`.
-  SetReboot, Set64 and SetUserPosition return the new `AckOnlyCommand`
-  (`Command<void, 'ack-only', 'ack-only'>`) and still reject `'response'`
-  and `'both'` at compile time. A custom command annotated as
-  `Command<void, 'ack-only'>` no longer does; annotate it `AckOnlyCommand`
-  to keep the compile error (the runtime `ValidationError` is unchanged).
+- `Command` now requires a `decode` or a `collect`: whether `send()` can
+  wait on response data is decided by the command having something to
+  decode it with, the rule `send()` already applied at runtime, rather than
+  by its output type being `void`. A command with neither is the new
+  `AckOnlyCommand`, which SetReboot, Set64 and SetUserPosition return; it
+  must declare `defaultResponseMode: 'ack-only'`, and `send()` accepts only
+  `'ack-only'` for it. What changes for callers:
+  - Sending a command that has no decoder in a mode that needs one, such as
+    `client.send({ type: 1234 }, device)`, is a compile error. It was a
+    `ValidationError` at runtime only.
+  - `Command` is a type alias (it cannot be extended by an interface) and no
+    longer covers the three commands above. Code that takes every command
+    spells it `Command<T, Mode> | AckOnlyCommand`; code that only reads a
+    command's fields can take the new `CommandFields`, the former `Command`
+    interface with `decode` and `collect` both optional.
+  - `broadcast()` and `sendUnacknowledged()` take `CommandFields` and lost
+    their unused type parameter.
 
 ### Added
 
@@ -205,7 +214,8 @@ The rest are behaviour changes.
   `send()` or force a response mode:
   `<T>(command: Command<T>, options?: SendOptions) => client.send(command, device, options)`
   failed to compile because the accepted modes were a conditional on `T`,
-  which stays unresolved inside such a function.
+  which stays unresolved inside such a function. Such a function still
+  cannot be handed a command with no decoder.
 - In `'both'` mode, `send()` keeps the first complete response while waiting
   for the acknowledgement. Later packets cannot change that result or call
   `onResponse` again after it returned `false`.

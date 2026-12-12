@@ -95,9 +95,9 @@ export function GetInfo() {
   } satisfies Command<Encoding.StateInfo, 'response'>;
 }
 
-// The declared AckOnlyCommand return type (rather than `satisfies`) is what
-// lets send() reject responseMode 'response'/'both' at compile time: the
-// annotation carries the 'ack-only' restriction to the call site.
+// The declared AckOnlyCommand return type states that there is no decoder,
+// which is what lets send() reject responseMode 'response'/'both' at compile
+// time.
 export function SetReboot(): AckOnlyCommand {
   return {
     type: Type.SetReboot,
