@@ -973,6 +973,18 @@ describe('commands', () => {
     assert.deepEqual(observed.result().colors.map((color) => color.hue), zoneHues(0, 4));
   });
 
+  test('GetExtendedColorZones leaves out colors past the last zone of the device', () => {
+    // colors_count can also be over-reported; with an observer attached the
+    // collector takes a different path to the same result.
+    for (const options of [{}, { onResponse() {} }]) {
+      const collector = Commands.GetExtendedColorZones(options).collect();
+      assert.equal(collector.add(stateExtendedColorZones(8, 0, 82), Type.StateExtendedColorZones), true);
+      const zones = collector.result();
+      assert.equal(zones.zonesCount, 8);
+      assert.deepEqual(zones.colors.map((color) => color.hue), zoneHues(0, 8));
+    }
+  });
+
   test('GetExtendedColorZones waits for every zone of a multi-packet device, not for a packet count', () => {
     const collector = Commands.GetExtendedColorZones().collect();
 
