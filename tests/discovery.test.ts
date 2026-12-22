@@ -6,7 +6,7 @@ import { discover } from '../src/discovery.js';
 import { Type } from '../src/constants/index.js';
 import { decodeHeader } from '../src/wire.js';
 import { received } from './helpers.js';
-import { ValidationError } from '../src/errors.js';
+import { DisposedDevicesError, ValidationError } from '../src/errors.js';
 import { MAX_TIMER_DELAY_MS } from '../src/utils/index.js';
 
 const SERIAL_A = 'd073d5000001';
@@ -245,6 +245,8 @@ describe('discovery', () => {
           unsubscribe();
         };
       },
+      dispose: inner.dispose,
+      [Symbol.dispose]: inner.dispose,
       [Symbol.iterator]: () => inner[Symbol.iterator](),
     };
     const failure = new Error('no sources');
@@ -390,6 +392,41 @@ describe('discovery', () => {
     controller.abort();
 
     discover(router, devices, { signal: controller.signal });
+    expect(activeSources()).toBe(0);
+  });
+
+  test('disposing the registry ends iteration, drains the queue, and stops broadcasting', async () => {
+    jest.useFakeTimers();
+    try {
+      const { router, activeSources } = sourceCountingRouter();
+      const devices = Devices();
+      const discovery = discover(router, devices);
+      devices.register(56700, '10.0.0.1', received(SERIAL_A));
+      devices.dispose();
+
+      // Not at the next broadcast, which is up to a minute away.
+      expect(jest.getTimerCount()).toBe(0);
+      expect(activeSources()).toBe(0);
+      expect((await discovery.next()).value?.serialNumber).toBe(SERIAL_A);
+      expect((await discovery.next()).done).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('disposing the registry settles a pending next()', async () => {
+    const { router } = recordingRouter();
+    const devices = Devices();
+    const pending = discover(router, devices).next();
+    devices.dispose();
+    expect((await pending).done).toBe(true);
+  });
+
+  test('a disposed registry throws before anything is sent, and leaks no source id', () => {
+    const { router, activeSources } = sourceCountingRouter(() => { throw new Error('sent a packet'); });
+    const devices = Devices();
+    devices.dispose();
+    expect(() => discover(router, devices)).toThrow(DisposedDevicesError);
     expect(activeSources()).toBe(0);
   });
 

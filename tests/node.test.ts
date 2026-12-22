@@ -9,12 +9,14 @@ import { describe, test, spyOn } from 'bun:test';
 import assert from 'node:assert';
 import dgram from 'node:dgram';
 import { openLan } from '../src/node.js';
+import { discover } from '../src/discovery.js';
 import { Device, type Device as DeviceType } from '../src/devices.js';
 import { Type } from '../src/constants/index.js';
 import { encode, decodeHeader, type Header } from '../src/wire.js';
-import { GetPower } from '../src/commands/index.js';
-import { DisposedClientError, ValidationError } from '../src/errors.js';
+import { GetPower, SetPower } from '../src/commands/index.js';
+import { DisposedClientError, DisposedDevicesError, ValidationError } from '../src/errors.js';
 import { convertSerialNumberToTarget } from '../src/utils/index.js';
+import { received } from './helpers.js';
 
 const SERIAL = 'd073d5123456';
 
@@ -169,6 +171,117 @@ describe('openLan', () => {
     } finally {
       await closeSocket(fake);
     }
+  });
+
+  test('packets sent right before close() still go out', async () => {
+    const arrived: number[] = [];
+    const fake = dgram.createSocket('udp4');
+    const port = await bind(fake);
+    const both = new Promise<void>((resolve) => {
+      fake.on('message', (message) => {
+        arrived.push(decodeHeader(message).type);
+        if (arrived.length === 2) resolve();
+      });
+    });
+    const lan = await openLan({ address: '127.0.0.1' });
+    try {
+      // node:dgram has only queued these when the calls return, and closing
+      // the socket at that point discards them without reporting an error.
+      lan.client.sendUnacknowledged(SetPower(false), Device({ serialNumber: SERIAL, address: '127.0.0.1', port }));
+      lan.client.broadcast(SetPower(false), { address: '127.0.0.1', port });
+      await lan.close();
+      await Promise.race([both, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      assert.deepEqual(arrived, [Type.SetPower, Type.SetPower]);
+    } finally {
+      await closeSocket(fake);
+    }
+  });
+
+  test('close() keeps the socket open until every packet is accounted for', async () => {
+    const errors: Error[] = [];
+    const seen: number[] = [];
+    const lan = await openLan({
+      address: '127.0.0.1',
+      onSocketError(err) { errors.push(err); },
+      onMessage({ header }) { seen.push(header.type); },
+    });
+    const callbacks: Array<(err?: Error) => void> = [];
+    lan.socket.send = (...args: unknown[]) => {
+      const callback = args.at(-1);
+      assert.ok(typeof callback === 'function');
+      callbacks.push((err) => { callback(err); });
+    };
+    const device = Device({ serialNumber: SERIAL, address: '127.0.0.1', port: 56700 });
+    lan.client.sendUnacknowledged(SetPower(false), device);
+    lan.client.sendUnacknowledged(SetPower(false), device);
+
+    const closed = lan.close();
+    callbacks[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    lan.socket.address(); // throws once the socket is closed
+    // Open only to send: what still arrives is no longer handled.
+    const target = convertSerialNumberToTarget(SERIAL);
+    lan.socket.emit('message', encode(false, 2, target, false, false, 0, Type.Acknowledgement), { address: '127.0.0.1', port: 56700, family: 'IPv4', size: 36 });
+    assert.deepEqual(seen, []);
+    callbacks[1]?.(new Error('EHOSTUNREACH'));
+    await closed;
+    assert.throws(() => lan.socket.address());
+    // A packet that fails this late is reported like any other.
+    assert.deepEqual(errors.map((err) => err.message), ['EHOSTUNREACH']);
+  });
+
+  test('close() settles when the caller closed the raw socket with a packet still queued', async () => {
+    const device = Device({ serialNumber: SERIAL, address: '127.0.0.1', port: 56700 });
+    for (const pauseMs of [undefined, 10]) {
+      const lan = await openLan({ address: '127.0.0.1' });
+      lan.client.sendUnacknowledged(SetPower(false), device);
+      lan.socket.close(); // drops the packet, and never calls back about it
+      if (pauseMs !== undefined) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      await lan.close();
+    }
+  });
+
+  test('close() ends discovery and pending lookups at once', async () => {
+    const lan = await openLan({ address: '127.0.0.1' });
+    const known = lan.devices.register(56700, '127.0.0.1', received('d073d5abcdef'));
+    const lookup = lan.devices.waitFor(SERIAL, { timeoutMs: 0 });
+    const discovery = discover(lan.router, lan.devices, { broadcastAddress: '127.0.0.1' });
+    await Promise.all([assert.rejects(lookup, DisposedDevicesError), lan.close()]);
+
+    // What was found is still delivered, and still there to read.
+    assert.deepEqual(await discovery.next(), { value: known, done: false });
+    assert.deepEqual(await discovery.next(), { value: undefined, done: true });
+    assert.deepEqual([...lan.devices], [known]);
+  });
+
+  test('sending through the router throws as soon as close() begins', async () => {
+    const lan = await openLan({ address: '127.0.0.1' });
+    lan.router.send(new Uint8Array(36), 56700, '127.0.0.1'); // keeps the socket open a little longer
+    const closed = lan.close();
+    assert.throws(() => lan.router.send(new Uint8Array(36), 56700, '127.0.0.1'), /socket closed/);
+    await closed;
+  });
+
+  test('close() called again from onDisposed returns the same promise', async () => {
+    const lan = await openLan({ address: '127.0.0.1' });
+    let inner: Promise<void> | undefined;
+    lan.devices.subscribe({ onDisposed() { inner = lan.close(); } });
+    const outer = lan.close();
+    assert.equal(inner, outer);
+    await outer;
+  });
+
+  test('an error thrown by a registry callback reaches onError, without a message', async () => {
+    const calls: unknown[][] = [];
+    const boom = new Error('callback failed');
+    const lan = await openLan({
+      address: '127.0.0.1',
+      onAdded() { throw boom; },
+      onError(...args) { calls.push(args); },
+    });
+    lan.devices.register(56700, '127.0.0.1', received(SERIAL));
+    assert.deepEqual(calls, [[boom]]);
+    await lan.close();
   });
 
   test('rejects when the port is already taken', async () => {

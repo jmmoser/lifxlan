@@ -1,7 +1,5 @@
 import * as Encoding from '../wire.js';
 import { Type, MultiZoneApplicationRequest, MultiZoneExtendedApplicationRequest } from '../constants/index.js';
-import type { MultiZoneEffectType } from '../constants/index.js';
-import { ValidationError } from '../errors.js';
 import type { Collector, Command } from './index.js';
 
 /** A single packet of a GetColorZones reply, as `onResponse` observes it. */
@@ -46,17 +44,13 @@ export interface GetColorZonesOptions {
    */
   endIndex: number;
   /**
-   * Called once per StateZone/StateMultiZone packet as it arrives. Return
-   * false to stop waiting for further packets; the exchange then resolves
-   * with the zones received so far, up to the first one still missing.
+   * Called for each StateZone/StateMultiZone packet that reports a requested
+   * zone for the first time, as it arrives (duplicates and packets outside
+   * the requested range are ignored). Return false to stop waiting for
+   * further packets; the exchange then resolves with the zones received so
+   * far, up to the first one still missing.
    */
   onResponse?: (response: ColorZoneResponse) => boolean | void;
-}
-
-function assertZoneIndex(name: string, value: number) {
-  if (!Number.isInteger(value) || value < 0 || value > 255) {
-    throw new ValidationError(name, value, 'must be an integer between 0 and 255');
-  }
 }
 
 /**
@@ -67,12 +61,10 @@ function assertZoneIndex(name: string, value: number) {
 export function GetColorZones(options: GetColorZonesOptions) {
   const { startIndex, endIndex, onResponse } = options;
 
-  // The wire fields are uint8: an out-of-range index would wrap on encode
-  // (256 becomes 0), asking the device for zones other than the ones the
-  // collector below waits on — so the exchange timed out, or resolved with
-  // another zone's data.
-  assertZoneIndex('startIndex', startIndex);
-  assertZoneIndex('endIndex', endIndex);
+  // Encoded first, because it rejects an index the wire cannot carry and a
+  // range that runs backwards. The collector below compares replies against
+  // the raw numbers, so with either it could only wait out the timeout.
+  const payload = Encoding.encodeGetColorZones(startIndex, endIndex);
 
   const requested = endIndex - startIndex + 1;
 
@@ -88,11 +80,12 @@ export function GetColorZones(options: GetColorZonesOptions) {
     let zonesCount = 0;
 
     return {
-      add(payload, type) {
+      add(reply, type) {
         let packet: ColorZoneResponse;
+        const receivedBefore = received;
 
         if (type === Type.StateMultiZone) {
-          const multi = Encoding.decodeStateMultiZone(payload);
+          const multi = Encoding.decodeStateMultiZone(reply);
           const packetColors = multi.colors;
           let slot = multi.zoneIndex - startIndex;
           // Devices answer in 8-zone packets aligned to their own grid, so a
@@ -105,7 +98,7 @@ export function GetColorZones(options: GetColorZonesOptions) {
           }
           packet = multi;
         } else if (type === Type.StateZone) {
-          const zone = Encoding.decodeStateZone(payload);
+          const zone = Encoding.decodeStateZone(reply);
           const slot = zone.zoneIndex - startIndex;
           if (slot >= 0 && slot < requested && zone.zoneIndex < zone.zonesCount && colors[slot] === undefined) {
             colors[slot] = {
@@ -124,7 +117,7 @@ export function GetColorZones(options: GetColorZonesOptions) {
 
         zonesCount = packet.zonesCount;
 
-        if (onResponse !== undefined && onResponse(packet) === false) {
+        if (onResponse !== undefined && received > receivedBefore && onResponse(packet) === false) {
           return true; // stopped early by the caller
         }
 
@@ -141,7 +134,7 @@ export function GetColorZones(options: GetColorZonesOptions) {
 
   return {
     type: Type.GetColorZones,
-    payload: Encoding.encodeGetColorZones(startIndex, endIndex),
+    payload,
     collect,
     defaultResponseMode: 'response',
   } satisfies Command<ColorZones, 'response'>;
@@ -201,7 +194,11 @@ export function GetMultiZoneEffect() {
 export interface SetMultiZoneEffectOptions {
   /** Caller-chosen identifier for this run of the effect. */
   instanceId: number;
-  effectType: MultiZoneEffectType;
+  /**
+   * The effect to run; see `MultiZoneEffectType`. Any number is accepted, so
+   * what GetMultiZoneEffect reported can be passed back to restore it.
+   */
+  effectType: number;
   /** Time one cycle of the effect takes, in milliseconds. */
   speedMs: number;
   /** How long the effect runs, in nanoseconds. 0 means until changed. */
@@ -237,9 +234,10 @@ const ZONES_PER_PACKET = 82;
 
 export interface GetExtendedColorZonesOptions {
   /**
-   * Called once per StateExtendedColorZones packet as it arrives. Return
-   * false to stop waiting for further packets; the exchange then resolves
-   * with the zones received so far, up to the first one still missing.
+   * Called for each StateExtendedColorZones packet that reports a zone for
+   * the first time, as it arrives (duplicates are ignored). Return false to
+   * stop waiting for further packets; the exchange then resolves with the
+   * zones received so far, up to the first one still missing.
    */
   onResponse?: (response: Encoding.StateExtendedColorZones) => boolean | void;
 }
@@ -285,6 +283,7 @@ export function GetExtendedColorZones(options: GetExtendedColorZonesOptions = {}
           return true;
         }
 
+        const receivedBefore = received;
         let slot = packet.zoneIndex;
         for (let i = 0; i < packetColors.length; i++, slot++) {
           if (slot < zonesCount && colors[slot] === undefined) {
@@ -293,7 +292,7 @@ export function GetExtendedColorZones(options: GetExtendedColorZonesOptions = {}
           }
         }
 
-        if (onResponse !== undefined && onResponse(packet) === false) {
+        if (onResponse !== undefined && received > receivedBefore && onResponse(packet) === false) {
           return true; // stopped early by the caller
         }
 
@@ -320,7 +319,8 @@ export interface SetExtendedColorZonesOptions {
    * Between 1 and 82 colors, applied to consecutive zones starting at
    * zoneIndex. The wire-level colors_count field is derived from this
    * array's length. To address more than 82 zones, send multiple commands
-   * with NO_APPLY and finish with APPLY.
+   * with NO_APPLY and finish with APPLY. With APPLY_ONLY, which ignores the
+   * colors in its own message, the list may be empty.
    */
   colors: readonly Encoding.Color[];
   /** Transition time in milliseconds. Defaults to 0 (immediate). */

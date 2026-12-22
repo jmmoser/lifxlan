@@ -27,8 +27,10 @@ Runnable scripts for every runtime live in [`examples/`](examples/).
 ### Installation
 
 ```bash
-npm install lifxlan
+npm install lifxlan@rc   # or: bun add lifxlan@rc, deno add npm:lifxlan@rc
 ```
+
+1.0 is still a release candidate. A plain `npm install lifxlan` gets the last 0.0.x version, which has a different API from the one described here.
 
 ### Turn a light on
 
@@ -41,7 +43,7 @@ import { discover } from 'lifxlan/discovery';
 const { client, devices, router, close } = await openLan();
 
 // Discover devices in the background (broadcasts GetService on a backoff)
-using discovery = discover(router, devices);
+discover(router, devices);
 
 // Wait for a specific device (replace with your device's serial number)
 const device = await devices.waitFor('d07123456789');
@@ -49,6 +51,7 @@ const device = await devices.waitFor('d07123456789');
 // Turn the light on!
 await client.send(SetPower(true), device);
 
+// Close the socket, which ends the discovery too
 await close();
 ```
 
@@ -352,10 +355,12 @@ Everything `openLan()` returns is the ordinary public API, so every recipe in th
 - `defaultTimeoutMs` — forwarded to the [`Client`](#timeouts-and-cancellation).
 - `onAdded` / `onChanged` / `onRemoved` — forwarded to the [`Devices`](#discovery-helper) registry.
 - `onMessage` — the router-level [message tap](#message-callbacks).
-- `onError` — forwarded to the router: observes inbound datagrams that fail to decode and errors thrown by the `onMessage` tap. When omitted they're discarded, so a malformed packet or a buggy callback can neither crash the process nor stop reception.
+- `onError` — forwarded to the router and the registry: observes inbound datagrams that fail to decode and errors thrown by your callbacks (`onMessage`, `onAdded`, `onChanged`, `onRemoved`). When omitted they're discarded, so a malformed packet or a buggy callback can neither crash the process nor stop reception.
 - `onSocketError` — observes asynchronous send failures and socket errors after setup. When omitted they're discarded, matching the library's UDP-is-best-effort semantics: a lost packet already surfaces as `TimeoutError` on acknowledged sends. (Setup failures — a bind error, missing Deno permissions — instead reject the `openLan()` promise.)
 
-The raw socket is exposed as `lan.socket` for anything the options don't cover (multicast, TTL, the bound port via `lan.socket.address()` on Node/Bun or `lan.socket.addr` on Deno). `lan.close()` disposes the client — pending sends reject with `DisposedClientError` rather than dangling until their timeouts — and closes the socket; it's idempotent, and `Symbol.asyncDispose` means `await using lan = await openLan()` closes at end of scope (same TypeScript ≥ 5.2 requirement as `using`). It returns a promise because socket teardown is genuinely asynchronous — it settles once the OS has released the socket (Node) or the background read loop has fully stopped (Deno). Teardown *starts* synchronously, so awaiting is optional: await when you need the port free again or a hard guarantee that no more callbacks will fire. The zero-copy [buffer ownership](#buffer-ownership) caveat never applies here, because both runtimes allocate a fresh buffer per datagram.
+The raw socket is exposed as `lan.socket` for anything the options don't cover (multicast, TTL, the bound port via `lan.socket.address()` on Node/Bun or `lan.socket.addr` on Deno). The zero-copy [buffer ownership](#buffer-ownership) caveat never applies here, because both runtimes allocate a fresh buffer per datagram.
+
+`lan.close()` shuts everything down. Pending sends reject with `DisposedClientError` and pending `devices.waitFor()` calls with `DisposedDevicesError`, rather than dangling until their timeouts; a running `discover()` ends; and packets already sent, such as a last `sendUnacknowledged()`, still go out before the socket closes. Devices already found stay readable. It returns a promise because socket teardown is genuinely asynchronous — it settles once the OS has released the socket (Node) or the background read loop has fully stopped (Deno). Teardown *starts* synchronously, so awaiting is optional: await when you need the port free again or a hard guarantee that no more callbacks will fire. It's idempotent, and `Symbol.asyncDispose` means `await using lan = await openLan()` closes at end of scope ([where `using` is available](#using-declarations)).
 
 Bun runs the `lifxlan/node` module through its `node:dgram` implementation, so the helper works there unchanged.
 
@@ -376,28 +381,37 @@ for await (const device of discover(router, devices, { timeoutMs: 3000 })) {
 await close();
 ```
 
-`discover()` owns its broadcast timer and a client, releasing both when iteration ends — which is never an error. A `timeoutMs` budget or aborted `signal` ends it after draining already-queued devices; `break` or `dispose()` end it at once and discard the rest. Either way the timer is cleared, so the loop can't leak it. (Contrast `devices.waitFor()`, where abort *rejects* — there it means the device never appeared; here it just means "stop collecting".)
+`discover()` owns its broadcast timer and a client, releasing both when iteration ends — which is never an error. A `timeoutMs` budget, an aborted `signal`, or disposing the registry (as `lan.close()` does) ends it after draining already-queued devices; `break` or `dispose()` end it at once and discard the rest. Either way the timer is cleared, so the loop can't leak it. (Contrast `devices.waitFor()`, where abort *rejects* — there it means the device never appeared; here it just means "stop collecting".)
 
 Broadcasts go to the limited broadcast address `255.255.255.255`, which the OS sends out a single interface of its choosing. On a host with several interfaces — Wi-Fi plus Ethernet, a VPN, Docker bridges — pass the subnet-directed broadcast address of the network the lights are on: `discover(router, devices, { broadcastAddress: '192.168.1.255' })`. `client.broadcast(command, { address })` takes the same address for one-off broadcasts.
 
-The iterator is `Disposable`, so `using` stops discovery at end of scope:
+To grab the *first* device found — no loop, no serial number — call the iterator directly:
 
 ```javascript
-using discovery = discover(router, devices);
-const device = await devices.waitFor('d07123456789');
-```
-
-The same shape grabs the *first* device found — no loop, no serial number — by calling the iterator directly:
-
-```javascript
-using discovery = discover(router, devices, { timeoutMs: 3000 });
+const discovery = discover(router, devices, { timeoutMs: 3000 });
 const { value: device } = await discovery.next();
+discovery.dispose();
 if (!device) throw new Error('no devices found within 3s');
 ```
 
 The `undefined` check is only needed because of the `timeoutMs` budget (or a `signal`): the stream only ever yields real devices, so iteration ending before yielding anything is the one way `value` comes back `undefined`. Without a budget, the promise simply stays pending until the first device registers.
 
-Writing `using` needs TypeScript ≥ 5.2 with `Disposable` in scope (a `lib` that includes `esnext.disposable`, or `@types/node`, which Node ≥ 22 projects already have); otherwise call `dispose()` directly. With no `timeoutMs` it runs until disposed, broadcasting at the backed-off `maxIntervalMs` cadence and keeping the registry fresh as DHCP addresses change. Internally it uses the public `devices.subscribe({ onAdded, onChanged, onRemoved })`, which observes registry events and returns an unsubscribe function.
+With no `timeoutMs` it runs until disposed, broadcasting at the backed-off `maxIntervalMs` cadence and keeping the registry fresh as DHCP addresses change. If you wired the socket yourself, call `devices.dispose()` when you close it: that ends discovery and rejects pending `devices.waitFor()` calls, just as `lan.close()` does.
+
+Internally `discover()` uses the public `devices.subscribe({ onAdded, onChanged, onRemoved, onDisposed })`, which observes registry events and returns an unsubscribe function. An error thrown by one of these callbacks doesn't disturb the registry or the other callbacks; pass `onError` to `Devices()` or `openLan()` to hear about it.
+
+#### `using` Declarations
+
+What `discover()`, `Client()`, and `Devices()` return can be cleaned up by a `using` declaration at the end of the scope, and so can `openLan()`'s result, with `await using`:
+
+```javascript
+{
+  using discovery = discover(router, devices);
+  const device = await devices.waitFor('d07123456789');
+} // discovery.dispose() runs here automatically
+```
+
+Node.js 24, Bun, and Deno run `using` as is. On Node.js 22 it is a syntax error unless a compiler such as TypeScript or esbuild translates it; calling `dispose()` (or `close()`) does the same thing everywhere.
 
 ### Manually Controlling Discovery
 
@@ -469,7 +483,7 @@ try {
 
 Pass `timeoutMs: 0` to disable the timeout for a call, leaving the signal (or a response) as the only way to settle it. `devices.waitFor()` accepts the same options: `devices.waitFor(serialNumber, { signal, timeoutMs })`.
 
-**`send()` never throws synchronously.** Every failure — a disposed client, an aborted signal, a missing decoder, a throwing transport, sequence exhaustion, a `DecodeError` for a malformed reply, or a `ValidationError` for invalid input (a NaN or negative `timeoutMs`, or a device whose target is all zeros) — is delivered through the returned promise, so `Promise.all(devices.map(d => client.send(cmd, d)))` observes failures uniformly. (The fire-and-forget `broadcast()` and `sendUnacknowledged()` throw synchronously instead, since they have no promise to reject.)
+**`send()` never throws synchronously.** Every failure — a disposed client, an aborted signal, a missing decoder, a throwing transport, sequence exhaustion, a `DecodeError` for a malformed reply, or a `ValidationError` for invalid input (a NaN or negative `timeoutMs`, or a device whose target is all zeros) — is delivered through the returned promise, so `Promise.all(devices.map(d => client.send(cmd, d)))` observes failures uniformly. Building the command comes first and can throw: `SetColor({ brightness: -1, ... })` throws its `ValidationError` on the spot, before `send()` is called. (The fire-and-forget `broadcast()` and `sendUnacknowledged()` throw synchronously instead, since they have no promise to reject.)
 
 Each client can have up to 255 requests in flight per device; sequence numbers are recycled as responses arrive, skipping any still held by pending requests. If all 255 are genuinely in flight, `send()` rejects with `SequenceExhaustionError`.
 
@@ -526,7 +540,7 @@ while (true) {
 }
 ```
 
-A client also implements `Symbol.dispose`, so a `using` declaration disposes it at the end of scope (same TypeScript ≥ 5.2 / Node ≥ 22 requirements as `discover()`):
+A client also implements `Symbol.dispose`, so a `using` declaration disposes it at the end of scope ([where `using` is available](#using-declarations)):
 
 ```javascript
 {
@@ -656,6 +670,8 @@ if (features?.extended_multizone) {
 }
 ```
 
+Feature names are passed through as LIFX publishes them, hence the snake_case.
+
 ### Multizone Strips
 
 `GetColorZones` takes an inclusive zone range; the LIFX-documented way to read every zone is `0..255`. A device answers with as many packets as it needs (a 16-zone strip sends two), and `send()` assembles them: it resolves once every requested zone the device has is in, with one color per zone in zone order.
@@ -673,9 +689,28 @@ const all = await client.send(GetExtendedColorZones(), device);
 await client.send(SetColorZones({ startIndex: 0, endIndex: 7, hue: 0, saturation: 65535, brightness: 65535, kelvin: 3500 }), device);
 ```
 
-`Get64` works the same way for tile chains, resolving with one frame per tile ordered by `tileIndex`. All three accept `onResponse` to observe each packet as it arrives; return `false` from it to stop early and resolve with what has been received (zones up to the first one still missing; the tiles that answered).
+Both getters, and `Get64` below, accept `onResponse` to observe each packet that adds something new as it arrives; return `false` from it to stop early and resolve with what has been received (zones up to the first one still missing; the tiles that answered).
 
 Every decoded array holds only real entries — `zones.colors`, a chain's `devices`, an effect's `palette`, a switch's `buttons` — never the fixed-size padding of the wire message, so `.length` is the count.
+
+### Tiles and Candles
+
+`Get64` reads the pixels of a chain of tiles, resolving with one frame per tile ordered by `tileIndex`. It needs to know how many pixels make up a row, which differs between products: 8 on the LIFX Tile, 5 on the Candle. The wrong `width` scrambles the picture, so take it from `GetDeviceChain`:
+
+```javascript
+import { GetDeviceChain, Get64, Set64 } from 'lifxlan';
+
+const chain = await client.send(GetDeviceChain(), device);
+const { width } = chain.devices[0];
+
+const tiles = await client.send(Get64({ tileIndex: 0, tileCount: chain.devices.length, width }), device);
+console.log(tiles[0].colors[2 * width + 1].hue); // row 2, column 1 of the first tile
+
+// A frame can be sent back just as it was read
+await client.send(Set64({ ...tiles[0], durationMs: 500 }), device);
+```
+
+A frame always holds 64 colors; a smaller grid uses the first `width * height` of them (`height` is in the chain too). Effects can be sent back as they were read too: `SetTileEffect(await client.send(GetTileEffect(), device))`, and likewise for `SetMultiZoneEffect`.
 
 ### LIFX Switch (Relays and Buttons)
 
@@ -795,6 +830,9 @@ const router = Router({
 ```javascript
 // Router-level message callback (every decoded inbound message)
 const router = Router({
+  onSend(message, port, address) {
+    socket.send(message, port, address);
+  },
   onMessage({ header, payload, serialNumber }) {
     console.log('Received:', header.type, 'from', serialNumber);
   },
@@ -810,6 +848,9 @@ import { Type } from 'lifxlan';
 import { decodeLightState, decodeStateGroup } from 'lifxlan/encoding';
 
 const router = Router({
+  onSend(message, port, address) {
+    socket.send(message, port, address);
+  },
   onMessage({ header, payload, serialNumber }) {
     switch (header.type) {
       case Type.LightState: {
@@ -852,7 +893,7 @@ One deliberate redundancy to be aware of: a response that settles a `client.send
 
 ### `send()` rejects with `UnhandledCommandError`
 
-The device received the command but doesn't support it — multizone, tile, HEV, infrared, relay, and button commands are all product-specific. Check capabilities first with [`lifxlan/products`](#product-capabilities).
+The device received the command but doesn't support it. Per LIFX, only the Switch reports this; with any other device, no error doesn't mean the command worked, because an acknowledgement only says that the message arrived. Multizone, tile, HEV, infrared, relay, and button commands are all product-specific, so check capabilities first with [`lifxlan/products`](#product-capabilities).
 
 ### `send()` rejects with `DecodeError`
 
@@ -860,7 +901,7 @@ A reply arrived but was shorter than its message type requires — a truncated o
 
 ### `ValidationError` when building a command
 
-Every numeric field is checked against its width on the wire before it is encoded, because the alternative is silently sending something else: `brightness: -1` would wrap to full brightness and `startIndex: 256` to zone 0. HSBK components are unsigned 16-bit values (0–65535, not degrees or percentages), zone and tile indices are integers from 0 to 255, and durations are non-negative. Magnitudes may be fractional and are truncated; indices and counts must be integers.
+Every numeric field is checked against its width on the wire before it is encoded, because the alternative is silently sending something else: `brightness: -1` would wrap to full brightness and `startIndex: 256` to zone 0. HSBK components are unsigned 16-bit values (0–65535, not degrees or percentages), zone and tile indices are integers from 0 to 255, a zone range can't run backwards, and durations are non-negative. Magnitudes may be fractional and are truncated; indices and counts must be integers.
 
 ### Decoded byte arrays turn into garbage later
 
@@ -886,6 +927,7 @@ Anything not reachable from those entry points — internal helpers, file layout
 
 - **Breaking changes** to the surface above only happen in a major version, are documented in the [release notes](https://github.com/jmmoser/lifxlan/releases), and where practical the old API is marked `@deprecated` for at least one minor version first.
 - **Supported runtimes** (Node.js ≥ 22.12, Bun, Deno 2 — all exercised in CI) are part of the contract; dropping one is a breaking change.
+- **TypeScript**: the type declarations need TypeScript 5.7 or later (5.6 works with `skipLibCheck`), and `Disposable` in scope: a `lib` that includes `esnext.disposable`, or `@types/node`, which most Node projects have.
 - **Module format**: the package is published as ESM only. CommonJS consumers on supported Node versions can still load it with `require('lifxlan')` via Node's [`require(esm)`](https://nodejs.org/api/modules.html#loading-ecmascript-modules-using-require) interop, which CI exercises.
 - **Prereleases** are published under the `rc` npm dist-tag, so plain `npm install lifxlan` always resolves to the latest stable release.
 

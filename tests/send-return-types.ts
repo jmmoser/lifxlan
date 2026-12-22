@@ -88,8 +88,19 @@ import type { State64 } from '../src/wire.js';
 const getZones = () => client.send(GetColorZones({ startIndex: 0, endIndex: 1 }), device);
 export type _getZonesIsAssembled = Expect<Equal<Awaited<ReturnType<typeof getZones>>, ColorZones>>;
 
-const getTiles = () => client.send(Get64({ tileIndex: 0, tileCount: 2 }), device);
+const getTiles = () => client.send(Get64({ tileIndex: 0, tileCount: 2, width: 8 }), device);
 export type _getTilesIsFrameArray = Expect<Equal<Awaited<ReturnType<typeof getTiles>>, State64[]>>;
+
+// --- Effects round-trip -------------------------------------------------------
+
+// What a device reports can be passed straight back to restore it.
+import { SetTileEffect } from '../src/commands/tile.js';
+import { SetMultiZoneEffect } from '../src/commands/multizone.js';
+import type { StateMultiZoneEffect, StateTileEffect } from '../src/wire.js';
+declare const tileEffect: StateTileEffect;
+void SetTileEffect(tileEffect);
+declare const multiZoneEffect: StateMultiZoneEffect;
+void SetMultiZoneEffect(multiZoneEffect);
 
 // --- Commands with no response packet ---------------------------------------
 

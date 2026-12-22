@@ -463,7 +463,7 @@ describe('commands', () => {
   });
 
   test('Get64 orders tiles by tileIndex whatever order the packets arrive in', () => {
-    const collector = Commands.Get64({ tileIndex: 1, tileCount: 3 }).collect();
+    const collector = Commands.Get64({ tileIndex: 1, width: 8, tileCount: 3 }).collect();
 
     assert.equal(collector.add(state64(3), Type.State64), false);
     assert.equal(collector.add(state64(1), Type.State64), false);
@@ -524,7 +524,7 @@ describe('commands', () => {
 
   test('Get64 stopped early resolves with the tiles received, leaving out the missing ones', () => {
     let calls = 0;
-    const collector = Commands.Get64({ tileIndex: 0, tileCount: 4, onResponse: () => ++calls < 2 }).collect();
+    const collector = Commands.Get64({ tileIndex: 0, width: 8, tileCount: 4, onResponse: () => ++calls < 2 }).collect();
 
     assert.equal(collector.add(state64(3), Type.State64), false);
     assert.equal(collector.add(state64(1), Type.State64), true); // second callback returned false
@@ -550,12 +550,12 @@ describe('commands', () => {
   });
 
   test('Get64 rejects a truncated State64 with DecodeError', () => {
-    const collector = Commands.Get64({ tileIndex: 0 }).collect();
+    const collector = Commands.Get64({ tileIndex: 0, width: 8 }).collect();
     assert.throws(() => collector.add(new Uint8Array(100), Type.State64), DecodeError);
   });
 
   test('Get64 gives every collect() call its own accumulation state', () => {
-    const cmd = Commands.Get64({ tileIndex: 0, tileCount: 2 });
+    const cmd = Commands.Get64({ tileIndex: 0, width: 8, tileCount: 2 });
     const first = cmd.collect();
     const second = cmd.collect();
 
@@ -572,18 +572,18 @@ describe('commands', () => {
 
   test('Get64 rejects a tileIndex or tileCount the uint8 wire fields would wrap', () => {
     // Each would ask the device for tiles the collector never accepts.
-    assert.throws(() => Commands.Get64({ tileIndex: 0, tileCount: 256 }), /Invalid tileCount: 256/);
-    assert.throws(() => Commands.Get64({ tileIndex: 0, tileCount: 1.5 }), /Invalid tileCount: 1.5/);
-    assert.throws(() => Commands.Get64({ tileIndex: 0, tileCount: 0 }), /Invalid tileCount: 0/);
-    assert.throws(() => Commands.Get64({ tileIndex: 256 }), /Invalid tileIndex: 256/);
+    assert.throws(() => Commands.Get64({ tileIndex: 0, width: 8, tileCount: 256 }), /Invalid tileCount: 256/);
+    assert.throws(() => Commands.Get64({ tileIndex: 0, width: 8, tileCount: 1.5 }), /Invalid tileCount: 1.5/);
+    assert.throws(() => Commands.Get64({ tileIndex: 0, width: 8, tileCount: 0 }), /Invalid tileCount: 0/);
+    assert.throws(() => Commands.Get64({ tileIndex: 256, width: 8 }), /Invalid tileIndex: 256/);
     // -1 would go out as tile 255 while the collector waited for tile -1.
-    assert.throws(() => Commands.Get64({ tileIndex: -1 }), /Invalid tileIndex: -1/);
-    assert.throws(() => Commands.Get64({ tileIndex: 0.5 }), /Invalid tileIndex: 0.5/);
+    assert.throws(() => Commands.Get64({ tileIndex: -1, width: 8 }), /Invalid tileIndex: -1/);
+    assert.throws(() => Commands.Get64({ tileIndex: 0.5, width: 8 }), /Invalid tileIndex: 0.5/);
     // A range running past tile 255 names tiles that cannot exist.
-    assert.throws(() => Commands.Get64({ tileIndex: 200, tileCount: 100 }), /tileIndex \+ tileCount must not exceed 256/);
-    assert.throws(() => Commands.Get64({ tileIndex: 255, tileCount: 2 }), /tileIndex \+ tileCount must not exceed 256/);
-    assert.equal(Commands.Get64({ tileIndex: 255, tileCount: 1 }).type, Type.Get64);
-    assert.equal(Commands.Get64({ tileIndex: 0, tileCount: 255 }).type, Type.Get64);
+    assert.throws(() => Commands.Get64({ tileIndex: 200, width: 8, tileCount: 100 }), /tileIndex \+ tileCount must not exceed 256/);
+    assert.throws(() => Commands.Get64({ tileIndex: 255, width: 8, tileCount: 2 }), /tileIndex \+ tileCount must not exceed 256/);
+    assert.equal(Commands.Get64({ tileIndex: 255, width: 8, tileCount: 1 }).type, Type.Get64);
+    assert.equal(Commands.Get64({ tileIndex: 0, width: 8, tileCount: 255 }).type, Type.Get64);
   });
 
   test('SetHevCycle defaults durationSeconds to 0 (the configured default)', () => {
@@ -750,6 +750,25 @@ describe('commands', () => {
     assert.ok(multi && 'colors' in multi);
     // The packet the callback sees is trimmed to the device's zones too.
     assert.equal(multi.colors.length, 2);
+  });
+
+  test('GetColorZones callback sees only packets that report a requested zone for the first time', () => {
+    const seen: number[] = [];
+    const collector = Commands.GetColorZones({ startIndex: 0, endIndex: 11, onResponse: (response) => {
+      seen.push(response.zoneIndex);
+    } }).collect();
+
+    assert.equal(collector.add(stateMultiZone(24, 0), Type.StateMultiZone), false);
+    assert.equal(collector.add(stateMultiZone(24, 0), Type.StateMultiZone), false); // a UDP duplicate
+    assert.equal(collector.add(stateMultiZone(24, 16), Type.StateMultiZone), false); // outside the range
+    assert.equal(collector.add(stateZone(24, 3), Type.StateZone), false); // zone 3 is in already
+    assert.equal(collector.add(stateMultiZone(24, 8), Type.StateMultiZone), true);
+    assert.deepEqual(seen, [0, 8]);
+
+    // A packet that adds nothing still completes the exchange when it shows
+    // that no requested zone exists.
+    const past = Commands.GetColorZones({ startIndex: 20, endIndex: 30, onResponse: () => assert.fail('no requested zone arrived') }).collect();
+    assert.equal(past.add(stateMultiZone(16, 8), Type.StateMultiZone), true);
   });
 
   test('GetColorZones callback can stop early', () => {
@@ -986,6 +1005,18 @@ describe('commands', () => {
     assert.notEqual(zones.colors, packet.colors);
   });
 
+  test('GetExtendedColorZones callback does not see a duplicate packet', () => {
+    const seen: number[] = [];
+    const collector = Commands.GetExtendedColorZones({ onResponse: (response) => {
+      seen.push(response.zoneIndex);
+    } }).collect();
+
+    assert.equal(collector.add(stateExtendedColorZones(150, 0, 82), Type.StateExtendedColorZones), false);
+    assert.equal(collector.add(stateExtendedColorZones(150, 0, 82), Type.StateExtendedColorZones), false);
+    assert.equal(collector.add(stateExtendedColorZones(150, 82, 68), Type.StateExtendedColorZones), true);
+    assert.deepEqual(seen, [0, 82]);
+  });
+
   test('GetExtendedColorZones callback can stop early', () => {
     const receivedResponses: StateExtendedColorZones[] = [];
     const collector = Commands.GetExtendedColorZones({ onResponse: (response) => {
@@ -1176,11 +1207,48 @@ describe('commands', () => {
     assert.equal(typeof cmd.decode, 'function');
   });
 
-  test('Get64 and Set64 default width to 8', () => {
-    const get = Commands.Get64({ tileIndex: 1 });
-    assert.equal(new DataView(get.payload.buffer).getUint8(5), 8);
-    const set = Commands.Set64({ tileIndex: 1, colors: [] });
-    assert.equal(new DataView(set.payload.buffer).getUint8(5), 8);
+  test('Get64 and Set64 need the width of the device grid', () => {
+    assert.equal(Commands.Get64({ tileIndex: 1, width: 5 }).payload[5], 5);
+    assert.equal(Commands.Set64({ tileIndex: 1, width: 5, colors: [] }).payload[5], 5);
+    // There is no default to fall back on: 8 suits a LIFX Tile but scrambles
+    // the rows of a Candle, so an untyped caller that omits it is told so.
+    // @ts-expect-error width is required
+    assertInvalid(() => Commands.Get64({ tileIndex: 1 }), 'width');
+    // @ts-expect-error width is required
+    assertInvalid(() => Commands.Set64({ tileIndex: 1, colors: [] }), 'width');
+  });
+
+  test('a tile effect read from a device can be set again as reported', () => {
+    // StateTileEffect as sent by a device, running an effect type this
+    // library has no name for.
+    const state = new Uint8Array(187);
+    const view = new DataView(state.buffer);
+    view.setUint32(1, 0xDEADBEEF, true); // instanceid
+    view.setUint8(5, 4); // type
+    view.setUint32(6, 5000, true); // speed
+    view.setBigUint64(10, 123_456_789n, true); // duration
+    view.setUint8(26, 2); // skyType
+    view.setUint8(30, 50); // cloudSaturationMin
+    view.setUint8(34, 180); // cloudSaturationMax
+    view.setUint8(58, 2); // palette_count
+    for (let i = 0; i < 8; i++) view.setUint16(59 + i * 2, 1000 + i, true); // palette
+
+    const { payload } = Commands.SetTileEffect(Commands.GetTileEffect().decode(state));
+    // SetTileEffect has the same layout after one more reserved byte.
+    assert.deepEqual(payload.subarray(1), state);
+  });
+
+  test('a multizone effect read from a device can be set again as reported', () => {
+    const state = new Uint8Array(59);
+    const view = new DataView(state.buffer);
+    view.setUint32(0, 0xDEADBEEF, true); // instanceid
+    view.setUint8(4, 3); // type: one this library has no name for
+    view.setUint32(7, 5000, true); // speed
+    view.setBigUint64(11, 123_456_789n, true); // duration
+    state.fill(0xAB, 27, 59); // parameters
+
+    const { payload } = Commands.SetMultiZoneEffect(Commands.GetMultiZoneEffect().decode(state));
+    assert.deepEqual(payload, state);
   });
 
   test('every single-packet command declares the State type of its response', () => {
@@ -1195,7 +1263,7 @@ describe('commands', () => {
       [Commands.EchoRequest(new Uint8Array(0)), Type.EchoResponse],
       [Commands.SetColorZones({ startIndex: 0, endIndex: 0, hue: 0, saturation: 0, brightness: 0, kelvin: 3500 }), Type.StateMultiZone],
       [Commands.GetExtendedColorZones(), Type.StateExtendedColorZones],
-      [Commands.Get64({ tileIndex: 0 }), Type.State64],
+      [Commands.Get64({ tileIndex: 0, width: 8 }), Type.State64],
       [Commands.GetRPower(0), Type.StateRPower],
       [Commands.GetButton(), Type.StateButton],
       [Commands.SensorGetAmbientLight(), Type.SensorStateAmbientLight],
@@ -1207,7 +1275,7 @@ describe('commands', () => {
     assert.ok(!('responseType' in Commands.GetColorZones({ startIndex: 0, endIndex: 1 })));
     // No response packet at all.
     assert.ok(!('responseType' in Commands.SetReboot()));
-    assert.ok(!('responseType' in Commands.Set64({ tileIndex: 0, colors: [] })));
+    assert.ok(!('responseType' in Commands.Set64({ tileIndex: 0, width: 8, colors: [] })));
   });
 
   test('color components are range-checked by their uint16 wire width', () => {
@@ -1233,7 +1301,7 @@ describe('commands', () => {
     assertInvalid(() => Commands.SetWaveform({ ...color, hue: -1, periodMs: 1000, cycles: 1, waveform: Waveform.SINE }), 'hue');
     assertInvalid(() => Commands.SetWaveformOptional({ kelvin: 70000, periodMs: 1000, cycles: 1, waveform: Waveform.SINE }), 'kelvin');
     assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: [color, { ...color, hue: 70000 }] }), 'hue');
-    assertInvalid(() => Commands.Set64({ tileIndex: 0, colors: [{ ...color, brightness: -1 }] }), 'brightness');
+    assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 8, colors: [{ ...color, brightness: -1 }] }), 'brightness');
     assertInvalid(() => Commands.SetTileEffect({ instanceId: 1, effectType: TileEffectType.MORPH, speedMs: 1, durationNs: 0n, palette: [{ ...color, saturation: NaN }] }), 'saturation');
   });
 
@@ -1256,17 +1324,30 @@ describe('commands', () => {
     assertInvalid(() => Commands.GetRPower(256), 'relayIndex');
     assertInvalid(() => Commands.SetRPower(-1, true), 'relayIndex');
     assertInvalid(() => Commands.SetUserPosition(256, 0, 0), 'tileIndex');
-    assertInvalid(() => Commands.Set64({ tileIndex: 256, colors: [] }), 'tileIndex');
-    assertInvalid(() => Commands.Set64({ tileIndex: 0, tileCount: 0.5, colors: [] }), 'tileCount');
-    assertInvalid(() => Commands.Set64({ tileIndex: 0, x: 256, colors: [] }), 'x');
-    assertInvalid(() => Commands.Set64({ tileIndex: 0, y: -1, colors: [] }), 'y');
+    assertInvalid(() => Commands.Set64({ tileIndex: 256, width: 8, colors: [] }), 'tileIndex');
+    assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 8, tileCount: 0.5, colors: [] }), 'tileCount');
+    assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 8, x: 256, colors: [] }), 'x');
+    assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 8, y: -1, colors: [] }), 'y');
     assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 300, colors: [] }), 'width');
-    assertInvalid(() => Commands.Get64({ tileIndex: 0, x: 256 }), 'x');
+    assertInvalid(() => Commands.Get64({ tileIndex: 0, width: 8, x: 256 }), 'x');
     assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 70000, colors: [color] }), 'zoneIndex');
     assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 1.5, colors: [color] }), 'zoneIndex');
     // The limits are accepted.
     assert.equal(Commands.SetColorZones({ startIndex: 255, endIndex: 255, ...color }).payload[0], 255);
     assert.equal(Commands.GetRPower(255).payload[0], 255);
+  });
+
+  test('a zone range that runs backwards is rejected', () => {
+    const color = { hue: 0, saturation: 0, brightness: 0, kelvin: 3500 };
+    assertInvalid(() => Commands.GetColorZones({ startIndex: 8, endIndex: 7 }), 'endIndex');
+    assertInvalid(() => Commands.SetColorZones({ startIndex: 8, endIndex: 7, ...color }), 'endIndex');
+    assert.throws(
+      () => Commands.GetColorZones({ startIndex: 8, endIndex: 7 }),
+      /Invalid endIndex: 7 \(must not be less than startIndex \(8\)\)/,
+    );
+    // One zone is a range too.
+    assert.deepEqual(Commands.GetColorZones({ startIndex: 7, endIndex: 7 }).payload, new Uint8Array([7, 7]));
+    assert.equal(Commands.SetColorZones({ startIndex: 7, endIndex: 7, ...color }).payload[1], 7);
   });
 
   test('waveform fields are validated by their wire types', () => {
@@ -1292,7 +1373,7 @@ describe('commands', () => {
     assertInvalid(() => Commands.SetLightPower(true, -1), 'durationMs');
     assertInvalid(() => Commands.SetColorZones({ startIndex: 0, endIndex: 0, ...color, durationMs: NaN }), 'durationMs');
     assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: [color], durationMs: 2 ** 32 }), 'durationMs');
-    assertInvalid(() => Commands.Set64({ tileIndex: 0, colors: [], durationMs: -1 }), 'durationMs');
+    assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 8, colors: [], durationMs: -1 }), 'durationMs');
     assertInvalid(() => Commands.SetMultiZoneEffect({ instanceId: 1, effectType: MultiZoneEffectType.MOVE, speedMs: -1, durationNs: 0n }), 'speedMs');
     assertInvalid(() => Commands.SetMultiZoneEffect({ instanceId: 1, effectType: MultiZoneEffectType.MOVE, speedMs: 1, durationNs: -1n }), 'durationNs');
     assertInvalid(() => Commands.SetTileEffect({ instanceId: 1, effectType: TileEffectType.MORPH, speedMs: 2 ** 32, durationNs: 0n, palette: [] }), 'speedMs');
@@ -1325,12 +1406,22 @@ describe('commands', () => {
 
     assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: [] }), 'colors');
     assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: colors(83) }), 'colors');
+    // APPLY_ONLY applies what earlier messages buffered, so it alone needs no
+    // colors of its own.
+    const { NO_APPLY, APPLY, APPLY_ONLY } = MultiZoneExtendedApplicationRequest;
+    assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: [], apply: NO_APPLY }), 'colors');
+    assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: [], apply: APPLY }), 'colors');
+    assertInvalid(() => Commands.SetExtendedColorZones({ zoneIndex: 0, colors: colors(83), apply: APPLY_ONLY }), 'colors');
+    const applyOnly = Commands.SetExtendedColorZones({ zoneIndex: 0, colors: [], apply: APPLY_ONLY });
+    assert.equal(applyOnly.payload.length, 664);
+    assert.equal(applyOnly.payload[4], APPLY_ONLY);
+    assert.equal(applyOnly.payload[7], 0); // colors_count
     const full = Commands.SetExtendedColorZones({ zoneIndex: 0, colors: colors(82) });
     assert.equal(full.payload[7], 82); // colors_count
     assert.equal(new DataView(full.payload.buffer).getUint16(8 + 81 * 8, true), 1);
 
-    assertInvalid(() => Commands.Set64({ tileIndex: 0, colors: colors(65) }), 'colors');
-    const frame = Commands.Set64({ tileIndex: 0, colors: colors(64) });
+    assertInvalid(() => Commands.Set64({ tileIndex: 0, width: 8, colors: colors(65) }), 'colors');
+    const frame = Commands.Set64({ tileIndex: 0, width: 8, colors: colors(64) });
     assert.equal(new DataView(frame.payload.buffer).getUint16(10 + 63 * 8, true), 1);
 
     assertInvalid(() => Commands.SetTileEffect({ instanceId: 1, effectType: TileEffectType.MORPH, speedMs: 1, durationNs: 0n, palette: colors(17) }), 'palette');

@@ -1,9 +1,7 @@
 export const TileEffectType = {
   OFF: 0,
-  RESERVED1: 1,
   MORPH: 2,
   FLAME: 3,
-  RESERVED2: 4,
   SKY: 5,
 } as const;
 

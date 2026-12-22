@@ -86,9 +86,10 @@ export interface Discovery extends AsyncIterableIterator<Device, undefined>, Dis
  * the timer crashing the process; the initial synchronous broadcast inside
  * the discover() call itself still throws, matching client.broadcast().
  *
- * Iteration ends normally — never with an error — on signal abort, on the
- * timeoutMs budget elapsing (both deliver already-queued devices first), on
- * dispose(), or on breaking out of the loop (both discard the queue).
+ * Iteration ends normally, never with an error. A signal abort, the
+ * timeoutMs budget elapsing, and disposal of the registry (which
+ * `lan.close()` does) deliver already-queued devices first; dispose() and
+ * breaking out of the loop discard them.
  *
  * @example
  * ```javascript
@@ -99,10 +100,9 @@ export interface Discovery extends AsyncIterableIterator<Device, undefined>, Dis
  *
  * @example
  * ```javascript
- * // `using` disposes the stream at end of scope. Needs Node >= 22 at
- * // runtime and, to type-check, TypeScript >= 5.2 with esnext.disposable
- * // in lib (or @types/node). Otherwise call dispose() directly.
- * using discovery = discover(router, devices);
+ * // Or let it run while you look devices up by serial number; it stops
+ * // with lan.close(), or when you call discovery.dispose().
+ * const discovery = discover(router, devices);
  * const device = await devices.waitFor('d07123456789');
  * ```
  */
@@ -206,12 +206,21 @@ export function discover(
     // Snapshot-then-subscribe runs synchronously, so a device registered
     // between the two cannot be missed (and none can be yielded twice).
     queue.push(...devices);
-    const unsubscribe = devices.subscribe({
-      onAdded(device) {
-        queue.push(device);
-        wake();
-      },
-    });
+    let unsubscribe: () => void;
+    try {
+      unsubscribe = devices.subscribe({
+        onAdded(device) {
+          queue.push(device);
+          wake();
+        },
+        // Nothing will be added again, so the timer has no more to do.
+        onDisposed: finish,
+      });
+    } catch (err) {
+      // The registry is already disposed.
+      client.dispose();
+      throw err;
+    }
 
     teardown = () => {
       // finish() can be invoked by the abort listener itself; removal is a
@@ -280,9 +289,10 @@ export function discover(
   const iterator: Discovery = {
     dispose: disposeNow,
     // Enables `using discovery = discover(...)`: end of scope disposes the
-    // stream. Requiring Node >= 22 (where Symbol.dispose exists natively)
-    // is what makes defining this safe — on older runtimes the symbol was
-    // undefined and the computed key silently became the string "undefined".
+    // stream. Requiring Node >= 22 (where Symbol.dispose exists, though the
+    // `using` syntax only arrived in Node 24) is what makes defining this
+    // safe — on older runtimes the symbol was undefined and the computed key
+    // silently became the string "undefined".
     [Symbol.dispose]: disposeNow,
     [Symbol.asyncIterator]() {
       return iterator;

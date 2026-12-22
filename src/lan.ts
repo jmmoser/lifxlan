@@ -1,7 +1,8 @@
 /**
  * What the two `openLan()` helpers ('lifxlan/node' and 'lifxlan/deno')
- * share: their options, the shape they return, and the Router/Devices/Client
- * construction. Internal module — each helper re-exports the public types.
+ * share: their options, the shape they return, the Router/Devices/Client
+ * construction, and how it all shuts down. Internal module — each helper
+ * re-exports the public types and adds only its runtime's socket.
  */
 
 import { Client } from './client.js';
@@ -9,7 +10,7 @@ import { Devices } from './devices.js';
 import { Router } from './router.js';
 
 import type { DeviceEventHandlers } from './devices.js';
-import type { MessageHandler, RouterOptions } from './router.js';
+import type { MessageHandler } from './router.js';
 
 export interface OpenLanOptions extends DeviceEventHandlers {
   /**
@@ -38,12 +39,14 @@ export interface OpenLanOptions extends DeviceEventHandlers {
   onMessage?: MessageHandler;
   /**
    * Observes inbound datagrams that could not be decoded and errors thrown
-   * by the `onMessage` tap (or a client's handler) while processing one,
-   * forwarded to {@link Router}. When omitted they are discarded, so neither
-   * a malformed packet nor a buggy callback can crash the process or stop
-   * reception.
+   * by your callbacks: the `onMessage` tap (or a client's handler),
+   * `onAdded`, `onChanged`, `onRemoved`, and `devices.subscribe()` handlers.
+   * Forwarded to {@link Router} and {@link Devices}. `message` is the
+   * datagram being processed; it is absent when a registry callback threw.
+   * When omitted they are discarded, so neither a malformed packet nor a
+   * buggy callback can crash the process or stop reception.
    */
-  onError?: (error: unknown, message: Uint8Array) => void;
+  onError?: (error: unknown, message?: Uint8Array) => void;
   /**
    * Observes socket-level errors after setup: asynchronous send failures
    * (e.g. a transiently unreachable host), any 'error' a `node:dgram`
@@ -76,9 +79,15 @@ export interface Lan<Socket> extends AsyncDisposable {
    */
   readonly socket: Socket;
   /**
-   * Disposes the client (pending sends reject with DisposedClientError
-   * instead of dangling until their timeouts) and closes the socket,
-   * resolving once teardown has finished: the OS has released the socket
+   * Shuts everything down. The client is disposed (pending sends reject with
+   * DisposedClientError instead of dangling until their timeouts), and so is
+   * the registry (pending `devices.waitFor()` calls reject with
+   * DisposedDevicesError, and `discover()` ends; devices already found stay
+   * readable). Packets already sent, such as a last `sendUnacknowledged()`,
+   * still go out; then the socket is closed. A client you created yourself
+   * on `router` is yours to dispose, but can no longer send.
+   *
+   * Resolves once teardown has finished: the OS has released the socket
    * (Node) or the background read loop has ended (Deno), so no further
    * datagram handling will run. Awaiting is optional — teardown starts
    * synchronously — but is what makes an immediate rebind of the same port
@@ -90,14 +99,62 @@ export interface Lan<Socket> extends AsyncDisposable {
   close(): Promise<void>;
 }
 
+/** One runtime's socket, reduced to what the shared wiring needs of it. */
+export interface Transport {
+  /**
+   * Hands one packet to the socket and calls `done` when it has been sent,
+   * or with the error that prevented it. Throws, without ever calling
+   * `done`, if the socket cannot send any more.
+   */
+  send(message: Uint8Array, port: number, address: string, done: (err?: Error | null) => void): void;
+  /** Closes the socket. May throw if the caller already closed it. */
+  close(): void;
+  /** Resolves once the socket is gone, whoever closed it. */
+  closed(): Promise<void>;
+}
+
+export interface Wiring {
+  router: Router;
+  devices: Devices;
+  client: Client;
+  /** Feeds an inbound datagram to the router and the registry. */
+  receive(message: Uint8Array, port: number, address: string): void;
+  /** See {@link Lan.close}. */
+  close(): Promise<void>;
+}
+
 /**
- * Builds the Router/Devices/Client trio over a transport. Throws whatever
- * `Client()` throws for a rejected option (a NaN `defaultTimeoutMs`), so
- * callers release their socket on that path.
+ * Builds the Router/Devices/Client trio over a transport, and the `close()`
+ * that takes it down. Throws whatever `Client()` throws for a rejected option
+ * (a NaN `defaultTimeoutMs`), so callers release their socket on that path.
  */
-export function wire(options: OpenLanOptions, onSend: RouterOptions['onSend']): { router: Router; devices: Devices; client: Client } {
+export function wire(options: OpenLanOptions, transport: Transport): Wiring {
+  const { onSocketError } = options;
+
+  let closing: Promise<void> | undefined;
+
+  // Packets the socket has accepted but not sent. node:dgram looks up the
+  // address first, even when it is an IP, so a packet is still queued when
+  // send() returns, and closing the socket then drops it without a word.
+  let unsent = 0;
+  let onAllSent: (() => void) | undefined;
+
+  function sent(err?: Error | null) {
+    unsent -= 1;
+    if (unsent === 0 && onAllSent) onAllSent();
+    if (err && onSocketError) onSocketError(err);
+  }
+
   const router = Router({
-    onSend,
+    onSend(message, port, address) {
+      // No reply could arrive any more. Throwing makes a send() reject at
+      // once instead of waiting out its timeout.
+      if (closing) {
+        throw new Error('socket closed');
+      }
+      transport.send(message, port, address, sent);
+      unsent += 1;
+    },
     ...(options.onMessage ? { onMessage: options.onMessage } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
   });
@@ -106,11 +163,46 @@ export function wire(options: OpenLanOptions, onSend: RouterOptions['onSend']): 
     ...(options.onAdded ? { onAdded: options.onAdded } : {}),
     ...(options.onChanged ? { onChanged: options.onChanged } : {}),
     ...(options.onRemoved ? { onRemoved: options.onRemoved } : {}),
+    ...(options.onError ? { onError: options.onError } : {}),
   });
 
   const client = options.defaultTimeoutMs === undefined
     ? Client({ router })
     : Client({ router, defaultTimeoutMs: options.defaultTimeoutMs });
 
-  return { router, devices, client };
+  function release(): Promise<void> {
+    try {
+      transport.close();
+    } catch {
+      // The caller closed the raw socket themselves; there is nothing left
+      // to release.
+    }
+    return transport.closed();
+  }
+
+  return {
+    router,
+    devices,
+    client,
+    receive(message, port, address) {
+      if (closing) return;
+      devices.register(port, address, router.receive(message));
+    },
+    close() {
+      if (!closing) {
+        // Set before anything is disposed: onDisposed runs caller code, which
+        // may well call close() again. A socket the caller closed never
+        // reports on the packets it dropped, hence the race.
+        closing = unsent === 0
+          ? release()
+          : Promise.race([
+              new Promise<void>((resolve) => { onAllSent = resolve; }),
+              transport.closed(),
+            ]).then(release);
+        client.dispose();
+        devices.dispose();
+      }
+      return closing;
+    },
+  };
 }

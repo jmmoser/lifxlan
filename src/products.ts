@@ -26,12 +26,16 @@
  * ```
  */
 
+import { ValidationError } from './errors.js';
+
 /** Where the official LIFX products list (products.json) is published. */
 export const PRODUCTS_URL = 'https://raw.githubusercontent.com/LIFX/products/master/products.json';
 
 /**
  * The capability flags published for a product. Matches the `defaults` and
- * `features` objects in products.json.
+ * `features` objects in products.json, including their snake_case names: this
+ * is LIFX's data passed through as published, unlike the decoded messages,
+ * which this library names in camelCase.
  */
 export interface ProductFeatures {
   /** Supports HEV (germicidal) cycles. */
@@ -133,7 +137,35 @@ const BASE_FEATURES: ProductFeatures = {
 
 const NO_UPGRADES: readonly ProductUpgrade[] = [];
 
-export function Products(vendors: readonly VendorDefinition[]): Products {
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Checks what this module relies on: the nesting, and the ids products are
+ * looked up by. Features are passed through as published, so a flag LIFX adds
+ * later is not an error.
+ */
+function isVendorList(data: unknown): data is readonly VendorDefinition[] {
+  return Array.isArray(data) && data.every((vendor: unknown) =>
+    isObject(vendor) && typeof vendor.vid === 'number'
+    && Array.isArray(vendor.products) && vendor.products.every((product: unknown) =>
+      isObject(product) && typeof product.pid === 'number'
+      && (product.upgrades === undefined || Array.isArray(product.upgrades))));
+}
+
+/**
+ * Builds the registry from the parsed contents of LIFX's products.json: an
+ * array of {@link VendorDefinition}. The parameter is `unknown` because that
+ * is what parsing JSON gives you; data of any other shape (an error body, the
+ * text before parsing) throws ValidationError.
+ */
+export function Products(vendors: unknown): Products {
+  if (!isVendorList(vendors)) {
+    // Named by its kind: the value itself could be the whole file's text.
+    throw new ValidationError('vendors', Array.isArray(vendors) ? 'array' : typeof vendors, 'must be the parsed LIFX products.json, an array of vendors');
+  }
+
   const byVendor = new Map<number, Map<number, Product>>();
 
   for (const vendor of vendors) {

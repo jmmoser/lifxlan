@@ -38,7 +38,7 @@ export type { ClientRouter, RouterOptions, MessageHandler, ReceivedMessage } fro
 export { Client } from './client.js';
 export type { ClientOptions, SendOptions, BroadcastOptions, ResponseMode } from './client.js';
 export { Device, Devices } from './devices.js';
-export type { DeviceConfig, DevicesOptions, WaitForDeviceOptions, DeviceEventHandlers, RegistrationMessage } from './devices.js';
+export type { DeviceConfig, DevicesOptions, WaitForDeviceOptions, DeviceEventHandlers, DeviceSubscriber, RegistrationMessage } from './devices.js';
 
 /** Errors */
 export {
@@ -48,6 +48,7 @@ export {
   SourceExhaustionError,
   SequenceExhaustionError,
   DisposedClientError,
+  DisposedDevicesError,
   DeviceRemovedError,
   DecodeError,
   ValidationError,

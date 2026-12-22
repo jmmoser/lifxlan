@@ -1,6 +1,6 @@
 import { PORT, Type } from './constants/index.js';
 import { convertSerialNumberToTarget, convertTargetToSerialNumber, PromiseWithResolvers, MAX_TIMER_DELAY_MS, abortReason } from './utils/index.js';
-import { DeviceRemovedError, TimeoutError, ValidationError } from './errors.js';
+import { DeviceRemovedError, DisposedDevicesError, TimeoutError, ValidationError } from './errors.js';
 
 /**
  * The minimal decoded-message shape `register()` reads. `ReceivedMessage`
@@ -155,6 +155,16 @@ export interface DeviceEventHandlers {
   onRemoved?: (device: Device) => void;
 }
 
+/** What {@link Devices.subscribe} accepts: the registry's events, and their end. */
+export interface DeviceSubscriber extends DeviceEventHandlers {
+  /**
+   * Called once, when the registry is disposed (`lan.close()` does that). No
+   * event follows it, so anything built on them can end — which is how
+   * `discover()` stops.
+   */
+  onDisposed?: () => void;
+}
+
 export interface DevicesOptions extends DeviceEventHandlers {
   /**
    * How long waitFor() waits for a device to be registered before rejecting
@@ -162,6 +172,13 @@ export interface DevicesOptions extends DeviceEventHandlers {
    * to disable timeouts by default. Defaults to 3000ms.
    */
   defaultTimeoutMs?: number;
+  /**
+   * Called with whatever a registry callback throws: `onAdded`, `onChanged`,
+   * `onRemoved`, or a handler passed to {@link Devices.subscribe}. If not
+   * provided these errors are silently discarded, so a buggy callback can
+   * neither crash the host process nor keep the other callbacks from running.
+   */
+  onError?: (error: unknown) => void;
 }
 
 export interface WaitForDeviceOptions {
@@ -179,7 +196,7 @@ export interface WaitForDeviceOptions {
   timeoutMs?: number;
 }
 
-export interface Devices {
+export interface Devices extends Disposable {
   /** The number of registered devices. */
   readonly size: number;
   /**
@@ -202,7 +219,7 @@ export interface Devices {
    * source port 0), since nothing could be sent back to it, and so is any
    * message type devices do not send (a Get/Set request is another
    * controller addressing the device, not the device itself). Re-registering a known serial at a new port/address updates it
-   * in place and emits `onChanged`.
+   * in place and emits `onChanged`. A disposed registry ignores everything.
    */
   register(port: number, address: string, received: RegistrationMessage | undefined): Device | undefined;
   /**
@@ -217,8 +234,9 @@ export interface Devices {
    * Waits for the device with this serial number to be registered — the
    * discovery rendezvous. A known device resolves immediately; otherwise
    * the promise settles on a future `register()`, the timeout, the signal,
-   * or a `remove()` of the same serial (rejecting with
-   * {@link DeviceRemovedError}). The serial number is matched
+   * a `remove()` of the same serial (rejecting with
+   * {@link DeviceRemovedError}), or `dispose()` (rejecting with
+   * {@link DisposedDevicesError}). The serial number is matched
    * case-insensitively; one that is not 12 hex digits, or is all zeros (the
    * broadcast address), rejects with ValidationError, since it could never
    * match. For a synchronous check, use {@link Devices.get}.
@@ -228,13 +246,25 @@ export interface Devices {
    * Adds observers of registry events alongside the callbacks fixed at
    * construction; returns a function that removes exactly the handlers this
    * call added. For each event the constructor callback runs first, then
-   * subscribers in subscription order. Handler errors are swallowed so one
-   * cannot starve another. Each call is independent: subscribing the same
-   * function twice invokes it twice per event. Subscribing from within a
-   * handler takes effect on the next event; unsubscribing takes effect at
-   * once — a handler removed mid-dispatch is skipped if it has not run yet.
+   * subscribers in subscription order. A handler that throws does not stop
+   * the others; the error goes to {@link DevicesOptions.onError}. Each call
+   * is independent: subscribing the same function twice invokes it twice per
+   * event. Subscribing from within a handler takes effect on the next event;
+   * unsubscribing takes effect at once — a handler removed mid-dispatch is
+   * skipped if it has not run yet. Throws {@link DisposedDevicesError} on a
+   * disposed registry, which has no more events to observe.
    */
-  subscribe(handlers: DeviceEventHandlers): () => void;
+  subscribe(handlers: DeviceSubscriber): () => void;
+  /**
+   * Shuts the registry down; `lan.close()` calls this for you. Pending
+   * `waitFor()` calls reject with {@link DisposedDevicesError}, as later ones
+   * do, and subscribers get `onDisposed`, after which no callback runs again.
+   * `register()` ignores whatever it is given from then on, so a datagram
+   * that arrives late is harmless. The devices found so far stay readable
+   * through `get()`, `has()`, `size` and iteration. Idempotent. A `using`
+   * declaration does the same through `Symbol.dispose` at end of scope.
+   */
+  dispose(): void;
   /**
    * Iterates the registered devices, live: entries appear and disappear as
    * devices are registered and removed, so copy (`[...devices]`) before
@@ -243,8 +273,8 @@ export interface Devices {
   [Symbol.iterator](): IterableIterator<Device>;
 }
 
-interface ListenerRecord {
-  fn: (device: Device) => void;
+interface ListenerRecord<Args extends unknown[]> {
+  fn: (...args: Args) => void;
 }
 
 export function Devices(options: DevicesOptions = {}): Devices {
@@ -265,6 +295,8 @@ export function Devices(options: DevicesOptions = {}): Devices {
 
   const deviceResolvers = new Map<string, Set<Waiter>>();
 
+  let disposed = false;
+
   // One listener set per event, so dispatching an event never walks handlers
   // that don't observe it. Each handler is wrapped in a per-subscription
   // record: the constructor callbacks are simply the first records (Sets
@@ -272,21 +304,30 @@ export function Devices(options: DevicesOptions = {}): Devices {
   // no separate dispatch path), and every subscribe() stays independent —
   // subscribing the same function twice registers two records, and each
   // unsubscribe removes only its own.
-  const addedListeners = new Set<ListenerRecord>();
-  const changedListeners = new Set<ListenerRecord>();
-  const removedListeners = new Set<ListenerRecord>();
+  const addedListeners = new Set<ListenerRecord<[Device]>>();
+  const changedListeners = new Set<ListenerRecord<[Device]>>();
+  const removedListeners = new Set<ListenerRecord<[Device]>>();
+  const disposedListeners = new Set<ListenerRecord<[]>>();
 
   if (options.onAdded) addedListeners.add({ fn: options.onAdded });
   if (options.onChanged) changedListeners.add({ fn: options.onChanged });
   if (options.onRemoved) removedListeners.add({ fn: options.onRemoved });
 
-  function emit(listeners: Set<ListenerRecord>, device: Device) {
+  function emit<Args extends unknown[]>(listeners: Set<ListenerRecord<Args>>, ...args: Args) {
     // Snapshot membership so a newly subscribed handler cannot replace a
     // removed one mid-event. Unsubscribing still takes effect immediately.
     if (listeners.size === 0) return;
     for (const listener of Array.from(listeners)) {
       if (!listeners.has(listener)) continue;
-      try { listener.fn(device); } catch { /* user callback errors must not corrupt state */ }
+      // A throwing callback must neither corrupt the registry nor escape
+      // into the socket's receive path, where register() runs.
+      try { listener.fn(...args); } catch (err) { reportError(err); }
+    }
+  }
+
+  function reportError(error: unknown) {
+    if (options.onError) {
+      try { options.onError(error); } catch { /* nor may a throwing onError */ }
     }
   }
 
@@ -318,8 +359,10 @@ export function Devices(options: DevicesOptions = {}): Devices {
 
   function register(port: number, address: string, received: RegistrationMessage | undefined): Device | undefined {
     // received comes straight from router.receive(), so an undefined result
-    // (a malformed packet) registers nothing.
-    if (received === undefined) {
+    // (a malformed packet) registers nothing. Neither does anything on a
+    // disposed registry: this runs in the socket's receive path, which may
+    // outlive it, so a late datagram is ignored rather than an error.
+    if (received === undefined || disposed) {
       return undefined;
     }
     // An all-zero target is the broadcast address, not a device: a socket
@@ -355,6 +398,31 @@ export function Devices(options: DevicesOptions = {}): Devices {
     return device;
   }
 
+  function rejectAll(waiters: Set<Waiter>, reason: Error) {
+    waiters.forEach((waiter) => {
+      try { waiter.reject(reason); } catch { /* one waiter throwing must not block others */ }
+    });
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+
+    const pending = Array.from(deviceResolvers.values());
+    deviceResolvers.clear();
+    for (const waiters of pending) {
+      rejectAll(waiters, new DisposedDevicesError());
+    }
+
+    // Dropped before onDisposed runs, so that nothing follows it even if a
+    // handler calls remove().
+    addedListeners.clear();
+    changedListeners.clear();
+    removedListeners.clear();
+    emit(disposedListeners);
+    disposedListeners.clear();
+  }
+
   return {
     get size() {
       return knownDevices.size;
@@ -381,33 +449,43 @@ export function Devices(options: DevicesOptions = {}): Devices {
       const waiters = deviceResolvers.get(serialNumber);
       if (waiters) {
         deviceResolvers.delete(serialNumber);
-        const error = new DeviceRemovedError(serialNumber);
-        waiters.forEach((waiter) => {
-          try { waiter.reject(error); } catch { /* one waiter throwing must not block others */ }
-        });
+        rejectAll(waiters, new DeviceRemovedError(serialNumber));
       }
       if (device) {
         emit(removedListeners, device);
       }
       return removed;
     },
-    subscribe(handlers: DeviceEventHandlers): () => void {
+    subscribe(handlers: DeviceSubscriber): () => void {
+      if (disposed) {
+        throw new DisposedDevicesError();
+      }
       // Wrap each handler in its own record so the unsubscribe removes exactly
       // what this call added — independent of later mutation of the caller's
       // object and of any other subscriber that passes the same function.
       const added = handlers.onAdded ? { fn: handlers.onAdded } : undefined;
       const changed = handlers.onChanged ? { fn: handlers.onChanged } : undefined;
       const removed = handlers.onRemoved ? { fn: handlers.onRemoved } : undefined;
+      const ended = handlers.onDisposed ? { fn: handlers.onDisposed } : undefined;
       if (added) addedListeners.add(added);
       if (changed) changedListeners.add(changed);
       if (removed) removedListeners.add(removed);
+      if (ended) disposedListeners.add(ended);
       return () => {
         if (added) addedListeners.delete(added);
         if (changed) changedListeners.delete(changed);
         if (removed) removedListeners.delete(removed);
+        if (ended) disposedListeners.delete(ended);
       };
     },
+    dispose,
+    [Symbol.dispose]: dispose,
     waitFor(serialNumberInput: string, options?: WaitForDeviceOptions): Promise<Device> {
+      // Known devices included, as with an aborted signal below: the caller
+      // has shut the registry down. get() still reads what it found.
+      if (disposed) {
+        return Promise.reject(new DisposedDevicesError());
+      }
       // waitFor() rejects rather than throws on bad input; a non-string (e.g. an
       // unset environment variable) would otherwise throw out of toLowerCase().
       if (typeof serialNumberInput !== 'string') {

@@ -114,23 +114,25 @@ describe('utils', () => {
   });
 
   test('getRssiStatus returns correct status for various RSSI values', () => {
+    // The thresholds are inclusive, as in the pseudo-code LIFX publishes
+    // under StateWifiInfo (docs/information-messages.md): -80 is 'very bad'.
     assert.equal(Utils.getRssiStatus(200), 'none');
-    assert.equal(Utils.getRssiStatus(-90), 'very bad'); // < -80
-    assert.equal(Utils.getRssiStatus(-81), 'very bad'); // < -80
+    assert.equal(Utils.getRssiStatus(-90), 'very bad');
+    assert.equal(Utils.getRssiStatus(-80), 'very bad'); // <= -80
     assert.equal(Utils.getRssiStatus(4), 'very bad');
     assert.equal(Utils.getRssiStatus(5), 'very bad');
     assert.equal(Utils.getRssiStatus(6), 'very bad');
-    assert.equal(Utils.getRssiStatus(-80), 'somewhat bad'); // not < -80, so falls to next condition < -70
+    assert.equal(Utils.getRssiStatus(-79), 'somewhat bad');
     assert.equal(Utils.getRssiStatus(-75), 'somewhat bad');
-    assert.equal(Utils.getRssiStatus(-71), 'somewhat bad'); // < -70
+    assert.equal(Utils.getRssiStatus(-70), 'somewhat bad'); // <= -70
     assert.equal(Utils.getRssiStatus(7), 'somewhat bad');
     assert.equal(Utils.getRssiStatus(11), 'somewhat bad');
-    assert.equal(Utils.getRssiStatus(-70), 'alright'); // not < -70, so falls to next condition < -60
+    assert.equal(Utils.getRssiStatus(-69), 'alright');
     assert.equal(Utils.getRssiStatus(-65), 'alright');
-    assert.equal(Utils.getRssiStatus(-61), 'alright'); // < -60
+    assert.equal(Utils.getRssiStatus(-60), 'alright'); // <= -60
     assert.equal(Utils.getRssiStatus(12), 'alright');
     assert.equal(Utils.getRssiStatus(16), 'alright');
-    assert.equal(Utils.getRssiStatus(-60), 'good'); // not < -60, so falls to < 0
+    assert.equal(Utils.getRssiStatus(-59), 'good');
     assert.equal(Utils.getRssiStatus(-50), 'good');
     assert.equal(Utils.getRssiStatus(-10), 'good');
     assert.equal(Utils.getRssiStatus(-1), 'good'); // < 0

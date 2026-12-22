@@ -17,7 +17,7 @@ import dgram from 'node:dgram';
 
 import { wire } from './lan.js';
 
-import type { Lan as LanOf, OpenLanOptions } from './lan.js';
+import type { Lan as LanOf, OpenLanOptions, Wiring } from './lan.js';
 
 export type { OpenLanOptions };
 
@@ -45,39 +45,47 @@ export type Lan = LanOf<dgram.Socket>;
  * import { discover } from 'lifxlan/discovery';
  *
  * const { client, devices, router, close } = await openLan();
- * using discovery = discover(router, devices);
+ * discover(router, devices);
  * const device = await devices.waitFor('d07123456789');
  * await client.send(SetPower(true), device);
- * await close();
+ * await close(); // ends the discovery too
  * ```
  */
 export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
   const socket = dgram.createSocket('udp4');
+  const socketClosed = new Promise<void>((resolve) => {
+    socket.once('close', resolve);
+  });
 
   const onSocketError = options.onSocketError;
 
   // Created before the socket is bound, so a rejected option (a NaN
   // defaultTimeoutMs) fails before the port is taken; the socket is closed
   // on that path all the same.
-  let wired: ReturnType<typeof wire>;
+  let wiring: Wiring;
   try {
-    wired = wire(options, (message, port, address) => {
-      // Without a callback, an async send failure is emitted as a socket
-      // 'error' event; routing it through the callback keeps per-packet
-      // failures observable (or deliberately discarded) without touching
-      // the socket-wide error path.
-      socket.send(message, port, address, (err) => {
-        if (err && onSocketError) onSocketError(err);
-      });
+    wiring = wire(options, {
+      send(message, port, address, done) {
+        // Without a callback, an async send failure is emitted as a socket
+        // 'error' event; the callback keeps per-packet failures off the
+        // socket-wide error path.
+        socket.send(message, port, address, done);
+      },
+      close() {
+        socket.close();
+      },
+      closed() {
+        return socketClosed;
+      },
     });
   } catch (err) {
     try { socket.close(); } catch { /* already closed */ }
     throw err;
   }
-  const { router, devices, client } = wired;
+  const { router, devices, client, receive, close } = wiring;
 
   socket.on('message', (message, remote) => {
-    devices.register(remote.port, remote.address, router.receive(message));
+    receive(message, remote.port, remote.address);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -112,23 +120,6 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
   // bound socket, which is exactly the ordering bug this helper exists to
   // absorb.
   socket.setBroadcast(true);
-
-  let closed: Promise<void> | undefined;
-  function close(): Promise<void> {
-    if (!closed) {
-      client.dispose();
-      closed = new Promise<void>((resolve) => {
-        try {
-          socket.close(resolve);
-        } catch {
-          // The caller closed the raw socket themselves; close() has nothing
-          // left to release.
-          resolve();
-        }
-      });
-    }
-    return closed;
-  }
 
   return {
     router,

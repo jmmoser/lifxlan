@@ -1683,9 +1683,9 @@ describe('encoder field validation', () => {
       { parameter: 'x', encode: (v) => Encoding.encodeGet64(0, 1, v, 0, 8), offset: 3 },
       { parameter: 'y', encode: (v) => Encoding.encodeGet64(0, 1, 0, v, 8), offset: 4 },
       { parameter: 'width', encode: (v) => Encoding.encodeGet64(0, 1, 0, 0, v), offset: 5 },
-      { parameter: 'startIndex', encode: (v) => Encoding.encodeGetColorZones(v, 0), offset: 0 },
+      { parameter: 'startIndex', encode: (v) => Encoding.encodeGetColorZones(v, 255), offset: 0 },
       { parameter: 'endIndex', encode: (v) => Encoding.encodeGetColorZones(0, v), offset: 1 },
-      { parameter: 'startIndex', encode: (v) => Encoding.encodeSetColorZones(v, 7, 0, 0, 0, 3500, 0, 1), offset: 0 },
+      { parameter: 'startIndex', encode: (v) => Encoding.encodeSetColorZones(v, 255, 0, 0, 0, 3500, 0, 1), offset: 0 },
       { parameter: 'endIndex', encode: (v) => Encoding.encodeSetColorZones(0, v, 0, 0, 0, 3500, 0, 1), offset: 1 },
       // @ts-expect-error -- an untyped caller passing a number outside the enum
       { parameter: 'apply', encode: (v) => Encoding.encodeSetColorZones(0, 7, 0, 0, 0, 3500, 0, v), offset: 14 },
@@ -1695,11 +1695,8 @@ describe('encoder field validation', () => {
       { parameter: 'waveform', encode: (v) => Encoding.encodeSetWaveform(false, 0, 0, 0, 3500, 0, 1, 0, v), offset: 20 },
       // @ts-expect-error -- an untyped caller passing a number outside the enum
       { parameter: 'waveform', encode: (v) => Encoding.encodeSetWaveformOptional(false, 0, 0, 0, 3500, 0, 1, 0, v, true, true, true, true), offset: 20 },
-      // @ts-expect-error -- an untyped caller passing a number outside the enum
       { parameter: 'effectType', encode: (v) => Encoding.encodeSetMultiZoneEffect(1, v, 0, 0n, new Uint8Array(0)), offset: 4 },
-      // @ts-expect-error -- an untyped caller passing a number outside the enum
       { parameter: 'effectType', encode: (v) => Encoding.encodeSetTileEffect(1, v, 0, 0n, 0, 0, 0, []), offset: 6 },
-      // @ts-expect-error -- an untyped caller passing a number outside the enum
       { parameter: 'skyType', encode: (v) => Encoding.encodeSetTileEffect(1, 2, 0, 0n, v, 0, 0, []), offset: 27 },
       { parameter: 'tileIndex', encode: (v) => Encoding.encodeSetUserPosition(v, 0, 0), offset: 0 },
       { parameter: 'tileIndex', encode: (v) => Encoding.encodeSet64(v, 1, 0, 0, 8, 0, []), offset: 0 },
