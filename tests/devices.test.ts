@@ -353,6 +353,25 @@ describe('devices', () => {
     c.abort();
   });
 
+  test('waitFor() after remove() from within onAdded waits for the next registration', async () => {
+    // Both run while register() is still announcing the device, and it must
+    // not hand that one, which is gone again, to the new waiter.
+    const devices = Devices();
+    let next: Promise<Device> | undefined;
+    const unsubscribe = devices.subscribe({
+      onAdded(device) {
+        unsubscribe();
+        devices.remove(device.serialNumber);
+        next = devices.waitFor(device.serialNumber);
+      },
+    });
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+
+    const again = devices.register(56700, '10.0.0.2', received('d073d5aa0001'));
+    assert.equal(again?.address, '10.0.0.2');
+    assert.strictEqual(await next, again);
+  });
+
   test('a waiter rejected by remove() does not drop a newer waiter for the same serial', async () => {
     const devices = Devices({ defaultTimeoutMs: 60000 });
 
@@ -1024,6 +1043,108 @@ describe('devices subscribe', () => {
     devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
     devices.register(56700, '10.0.0.2', received('d073d5aa0002'));
     expect(events).toEqual(['d073d5aa0001']);
+  });
+
+  test('a device removed from within onAdded is heard as added, then removed', () => {
+    // Delivered at once, the removal would overtake the event being handled
+    // and leave the later subscriber with a device that is gone.
+    const devices = Devices({
+      onAdded(device) { devices.remove(device.serialNumber); },
+    });
+    const events: string[] = [];
+    devices.subscribe({
+      onAdded(device) { events.push(`added:${device.serialNumber}`); },
+      onRemoved(device) { events.push(`removed:${device.serialNumber}`); },
+    });
+
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+
+    expect(events).toEqual(['added:d073d5aa0001', 'removed:d073d5aa0001']);
+    expect(devices.size).toBe(0);
+  });
+
+  test('a device registered again and moved from within onRemoved is heard in that order', () => {
+    const devices = Devices({
+      onRemoved(device) {
+        devices.register(56700, '10.0.0.2', received(device.serialNumber));
+        devices.register(56700, '10.0.0.3', received(device.serialNumber));
+      },
+    });
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    const events: string[] = [];
+    devices.subscribe({
+      onAdded() { events.push('added'); },
+      onChanged() { events.push('changed'); },
+      onRemoved() { events.push('removed'); },
+    });
+
+    devices.remove('d073d5aa0001');
+
+    expect(events).toEqual(['removed', 'added', 'changed']);
+    expect(devices.get('d073d5aa0001')?.address).toBe('10.0.0.3');
+  });
+
+  test('a throwing handler does not hold up the events it raised, or later ones', () => {
+    const boom = new Error('handler bug');
+    const errors: unknown[] = [];
+    const devices = Devices({
+      onError(err) { errors.push(err); },
+      onAdded(device) {
+        devices.remove(device.serialNumber);
+        throw boom;
+      },
+    });
+    const events: string[] = [];
+    devices.subscribe({
+      onAdded(device) { events.push(`added:${device.address}`); },
+      onRemoved(device) { events.push(`removed:${device.address}`); },
+    });
+
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    devices.register(56700, '10.0.0.2', received('d073d5aa0002'));
+
+    expect(events).toEqual(['added:10.0.0.1', 'removed:10.0.0.1', 'added:10.0.0.2', 'removed:10.0.0.2']);
+    expect(errors).toEqual([boom, boom]);
+  });
+
+  test('subscribing from within a handler does not fire for an event raised before that', () => {
+    // discover() counts on it: it yields the devices already known, then the
+    // ones it hears about.
+    const events: string[] = [];
+    const devices = Devices();
+    devices.subscribe({
+      onAdded({ serialNumber }) {
+        if (serialNumber !== 'd073d5aa0001') return;
+        devices.register(56700, '10.0.0.2', received('d073d5aa0002'));
+        devices.subscribe({ onAdded: (device) => events.push(device.serialNumber) });
+      },
+    });
+
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    expect(events).toEqual([]);
+    devices.register(56700, '10.0.0.3', received('d073d5aa0003'));
+    expect(events).toEqual(['d073d5aa0003']);
+  });
+
+  test('unsubscribing or disposing from within a handler drops the events still waiting', () => {
+    for (const stop of ['unsubscribe', 'dispose']) {
+      const events: string[] = [];
+      let unsubscribe = () => {};
+      const devices = Devices({
+        onAdded(device) {
+          devices.remove(device.serialNumber);
+          if (stop === 'unsubscribe') unsubscribe();
+          else devices.dispose();
+        },
+      });
+      unsubscribe = devices.subscribe({
+        onAdded() { events.push('added'); },
+        onRemoved() { events.push('removed'); },
+      });
+
+      devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+      expect(events).toEqual([]);
+    }
   });
 
   test('distinct subscriptions are independent', () => {
