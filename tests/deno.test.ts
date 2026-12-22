@@ -261,6 +261,30 @@ describe('openLan (deno)', () => {
     assert.equal(socketClosed, true);
   });
 
+  test('close() waits for packets still being sent after a receive error too', async () => {
+    conn = fakeConn();
+    let finishSend = () => {};
+    conn.send = () => new Promise((resolve) => { finishSend = () => { resolve(36); }; });
+    let socketClosed = false;
+    const close = conn.close;
+    conn.close = () => {
+      socketClosed = true;
+      close();
+    };
+    const lan = await openLan();
+    lan.client.sendUnacknowledged(GetPower(), Device({ serialNumber: SERIAL, address: DEVICE_ADDR.hostname }));
+    await new Promise((resolve) => setTimeout(resolve, 0)); // read loop is waiting
+    conn.failReceive(new Error('ECONNRESET')); // ends reception, not the socket
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const closed = lan.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(socketClosed, false);
+    finishSend();
+    await closed;
+    assert.equal(socketClosed, true);
+  });
+
   test('a read loop that fails because of close() is a normal shutdown', async () => {
     // Today's Deno ends the iterator cleanly when the socket is closed. One
     // that threw instead would not have anything worth reporting either.
@@ -290,6 +314,28 @@ describe('openLan (deno)', () => {
     lan.devices.register(56700, DEVICE_ADDR.hostname, received(SERIAL));
     assert.deepEqual(calls, [[boom]]);
     await lan.close();
+  });
+
+  test('a throwing onSocketError reaches onError instead of rejecting anything', async () => {
+    conn = fakeConn();
+    const calls: unknown[][] = [];
+    const boom = new Error('callback failed');
+    const lan = await openLan({
+      onSocketError() { throw boom; },
+      onError(...args) {
+        calls.push(args);
+        throw new Error('onError failed'); // must not escape either
+      },
+    });
+    conn.failNextSend(new Error('NetworkUnreachable'));
+    lan.client.sendUnacknowledged(GetPower(), Device({ serialNumber: SERIAL, address: DEVICE_ADDR.hostname }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(calls, [[boom]]);
+
+    conn.failReceive(new Error('ECONNRESET'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(calls, [[boom], [boom]]);
+    await lan.close(); // waits for the read loop, so it would reject as well
   });
 
   test('discovery ends once close() begins instead of rebroadcasting forever', async () => {
@@ -326,6 +372,23 @@ describe('openLan (deno)', () => {
     assert.equal(errors.length, 1);
     const device = Device({ serialNumber: SERIAL, address: DEVICE_ADDR.hostname, port: DEVICE_ADDR.port });
     await assert.rejects(lan.client.send(GetPower(), device, { timeoutMs: 0 }), /socket closed/);
+    await lan.close();
+  });
+
+  test('a send() made from onSocketError after a receive error fails fast as well', async () => {
+    conn = fakeConn();
+    const device = Device({ serialNumber: SERIAL, address: DEVICE_ADDR.hostname });
+    let attempt: Promise<void> | undefined;
+    const lan = await openLan({
+      onSocketError() {
+        attempt = assert.rejects(lan.client.send(GetPower(), device), /socket closed/);
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0)); // read loop is waiting
+    conn.failReceive(new Error('ECONNRESET'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(attempt !== undefined);
+    await attempt;
     await lan.close();
   });
 

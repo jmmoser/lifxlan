@@ -250,7 +250,18 @@ The rest are behaviour changes.
   Bun. `node:dgram` only queues a packet when `send()` returns, and closing
   the socket discarded the queue without an error, so switching a light off
   with `sendUnacknowledged()` and then closing did nothing. `close()` now
-  waits for them, as it already did on Deno.
+  waits for them, as it already did on Deno. There it now does so after a
+  receive error too.
+- An error thrown by `onSocketError` goes to `onError`, like those thrown by
+  the other callbacks. Nothing caught it before, so it crashed the process.
+- Registry events reach every subscriber in the order they happened. One
+  raised from within a handler, say by calling `devices.remove()` in
+  `onAdded`, was delivered at once, so subscribers further down the line heard
+  `onRemoved` before `onAdded` and kept a device that was gone. It is now
+  delivered once all of them have had the current event.
+- `devices.waitFor()` called from within `onAdded`, after `remove()` of the
+  device being added, waits for its next registration. It resolved with the
+  device just removed.
 - `err.name` survives minification. It was read from the class, which a
   bundler renames, so a check like `err.name === 'TimeoutError'` failed in a
   minified application.

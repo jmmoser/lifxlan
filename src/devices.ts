@@ -246,13 +246,16 @@ export interface Devices extends Disposable {
    * Adds observers of registry events alongside the callbacks fixed at
    * construction; returns a function that removes exactly the handlers this
    * call added. For each event the constructor callback runs first, then
-   * subscribers in subscription order. A handler that throws does not stop
-   * the others; the error goes to {@link DevicesOptions.onError}. Each call
-   * is independent: subscribing the same function twice invokes it twice per
-   * event. Subscribing from within a handler takes effect on the next event;
-   * unsubscribing takes effect at once — a handler removed mid-dispatch is
-   * skipped if it has not run yet. Throws {@link DisposedDevicesError} on a
-   * disposed registry, which has no more events to observe.
+   * subscribers in subscription order. An event raised from within a handler,
+   * say by calling `remove()` in `onAdded`, is delivered once all of them have
+   * had the current one, so everyone hears events in the order they happened.
+   * A handler that throws does not stop the others; the error goes to
+   * {@link DevicesOptions.onError}. Each call is independent: subscribing the
+   * same function twice invokes it twice per event. Subscribing from within a
+   * handler takes effect on the next event; unsubscribing takes effect at
+   * once — a handler removed mid-dispatch is skipped if it has not run yet.
+   * Throws {@link DisposedDevicesError} on a disposed registry, which has no
+   * more events to observe.
    */
   subscribe(handlers: DeviceSubscriber): () => void;
   /**
@@ -313,11 +316,28 @@ export function Devices(options: DevicesOptions = {}): Devices {
   if (options.onChanged) changedListeners.add({ fn: options.onChanged });
   if (options.onRemoved) removedListeners.add({ fn: options.onRemoved });
 
+  // A handler may change the registry itself, say remove() a device from
+  // onAdded. The event for that waits here until every subscriber has heard
+  // the current one: delivered at once, the two would reach later subscribers
+  // in reverse, leaving them with a device that is gone or without one that
+  // is not.
+  const undelivered: (() => void)[] = [];
+  let delivering = false;
+
   function emit<Args extends unknown[]>(listeners: Set<ListenerRecord<Args>>, ...args: Args) {
+    if (listeners.size === 0) return;
     // Snapshot membership so a newly subscribed handler cannot replace a
     // removed one mid-event. Unsubscribing still takes effect immediately.
-    if (listeners.size === 0) return;
-    for (const listener of Array.from(listeners)) {
+    const recipients = Array.from(listeners);
+    undelivered.push(() => deliver(recipients, listeners, args));
+    if (delivering) return;
+    delivering = true;
+    for (let next = undelivered.shift(); next; next = undelivered.shift()) next();
+    delivering = false;
+  }
+
+  function deliver<Args extends unknown[]>(recipients: ListenerRecord<Args>[], listeners: Set<ListenerRecord<Args>>, args: Args) {
+    for (const listener of recipients) {
       if (!listeners.has(listener)) continue;
       // A throwing callback must neither corrupt the registry nor escape
       // into the socket's receive path, where register() runs.
@@ -387,8 +407,10 @@ export function Devices(options: DevicesOptions = {}): Devices {
     const serialNumber = received.serialNumber.toLowerCase();
     const device = registerDevice(serialNumber, port, address, received.header.target);
 
+    // A handler may have removed the device again; a waitFor() made since then
+    // waits for the next registration, not for this one.
     const waiters = deviceResolvers.get(serialNumber);
-    if (waiters) {
+    if (waiters && knownDevices.get(serialNumber) === device) {
       deviceResolvers.delete(serialNumber);
       waiters.forEach((waiter) => {
         try { waiter.resolve(device); } catch { /* one resolver throwing must not block others */ }
@@ -415,11 +437,12 @@ export function Devices(options: DevicesOptions = {}): Devices {
     }
 
     // Dropped before onDisposed runs, so that nothing follows it even if a
-    // handler calls remove().
+    // handler calls remove(). That leaves no one to hear the events still
+    // waiting, so onDisposed does not queue behind them.
     addedListeners.clear();
     changedListeners.clear();
     removedListeners.clear();
-    emit(disposedListeners);
+    deliver(Array.from(disposedListeners), disposedListeners, []);
     disposedListeners.clear();
   }
 

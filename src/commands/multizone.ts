@@ -275,9 +275,10 @@ export function GetExtendedColorZones(options: GetExtendedColorZonesOptions = {}
         // waiting for a second packet that will never come.
         const singlePacket = zonesCount <= ZONES_PER_PACKET;
 
-        if (singlePacket && received === 0 && packet.zoneIndex === 0 && onResponse === undefined) {
+        if (singlePacket && received === 0 && packet.zoneIndex === 0 && onResponse === undefined && packetColors.length <= zonesCount) {
           // The common case adopts the decoded colors as the result without
-          // copying.
+          // copying. Should colors_count be over-reported, the loop below
+          // leaves out the colors past the last zone.
           colors = packetColors;
           received = packetColors.length;
           return true;

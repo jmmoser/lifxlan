@@ -355,7 +355,7 @@ Everything `openLan()` returns is the ordinary public API, so every recipe in th
 - `defaultTimeoutMs` — forwarded to the [`Client`](#timeouts-and-cancellation).
 - `onAdded` / `onChanged` / `onRemoved` — forwarded to the [`Devices`](#discovery-helper) registry.
 - `onMessage` — the router-level [message tap](#message-callbacks).
-- `onError` — forwarded to the router and the registry: observes inbound datagrams that fail to decode and errors thrown by your callbacks (`onMessage`, `onAdded`, `onChanged`, `onRemoved`). When omitted they're discarded, so a malformed packet or a buggy callback can neither crash the process nor stop reception.
+- `onError` — forwarded to the router and the registry: observes inbound datagrams that fail to decode and errors thrown by your callbacks (`onMessage`, `onAdded`, `onChanged`, `onRemoved`, `onSocketError`). When omitted they're discarded, so a malformed packet or a buggy callback can neither crash the process nor stop reception.
 - `onSocketError` — observes asynchronous send failures and socket errors after setup. When omitted they're discarded, matching the library's UDP-is-best-effort semantics: a lost packet already surfaces as `TimeoutError` on acknowledged sends. (Setup failures — a bind error, missing Deno permissions — instead reject the `openLan()` promise.)
 
 The raw socket is exposed as `lan.socket` for anything the options don't cover (multicast, TTL, the bound port via `lan.socket.address()` on Node/Bun or `lan.socket.addr` on Deno). The zero-copy [buffer ownership](#buffer-ownership) caveat never applies here, because both runtimes allocate a fresh buffer per datagram.

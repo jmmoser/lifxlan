@@ -895,6 +895,45 @@ describe('client', () => {
     await assert.rejects(stuck, (error: unknown) => Error.isError(error) && error.name === 'DisposedClientError');
   });
 
+  test('a request sent from onResponse after aborting the exchange still gets its reply', async () => {
+    const sequences: number[] = [];
+    const router = Router({
+      onSend(message) { sequences.push(decodeHeader(message).sequence); },
+    });
+    const client = Client({ router, defaultTimeoutMs: 200 });
+    const reply = (sequence: number, type: number, payload: Uint8Array) => {
+      router.receive(encode(false, client.source, sharedDevice.target, false, false, sequence, type, payload));
+    };
+
+    const controller = new AbortController();
+    const reason = new Error('user cancelled');
+    let next: Promise<number> | undefined;
+    const aborted = client.send(GetColorZones({
+      startIndex: 0,
+      endIndex: 7,
+      onResponse() {
+        controller.abort(reason);
+        next = client.send(GetPower(), sharedDevice);
+      },
+    }), sharedDevice, { signal: controller.signal });
+    // These hold every other sequence number, so the request sent from
+    // onResponse gets the one the abort has just freed.
+    const others = Array.from({ length: 254 }, () => client.send(GetPower(), sharedDevice));
+
+    const zones = new Uint8Array(2 + 8 * 8);
+    zones[0] = 8; // zones_count
+    reply(0, Type.StateMultiZone, zones);
+    assert.equal(sequences.length, 256);
+    assert.equal(sequences.at(-1), 0);
+    for (let sequence = 0; sequence < 255; sequence++) {
+      reply(sequence, Type.StatePower, new Uint8Array([0xff, 0xff]));
+    }
+
+    await assert.rejects(aborted, (error) => error === reason);
+    assert.equal(await next, 0xffff);
+    assert.ok((await Promise.all(others)).every((power) => power === 0xffff));
+  });
+
   test('dispose rejects pending send promises with DisposedClientError', async () => {
     const client = Client({
       defaultTimeoutMs: 60000,
