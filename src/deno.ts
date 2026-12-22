@@ -15,6 +15,7 @@
  */
 
 import { wire } from './lan.js';
+import { PromiseWithResolvers } from './utils/index.js';
 
 import type { Lan as LanOf, OpenLanOptions, Wiring } from './lan.js';
 
@@ -86,10 +87,9 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
     transport: 'udp',
   });
 
-  const onSocketError = options.onSocketError;
-
   let closing = false;
   let readEnded = false;
+  const released = PromiseWithResolvers<void>();
 
   // Created before the read loop starts, so a rejected option (a NaN
   // defaultTimeoutMs) releases the socket instead of leaking it.
@@ -112,6 +112,7 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
       },
       close() {
         closing = true;
+        released.resolve();
         socket.close();
       },
       closed() {
@@ -122,7 +123,7 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
     try { socket.close(); } catch { /* already closed */ }
     throw err;
   }
-  const { router, devices, client, receive, close } = wiring;
+  const { router, devices, client, receive, reportSocketError, close } = wiring;
 
   const reading = (async () => {
     try {
@@ -134,8 +135,13 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
       // Deno's iterator ends cleanly on close(); should a version instead
       // surface the BadResource, that's still normal shutdown. Anything
       // else ended reception unexpectedly. Either way the loop has ended,
-      // which the finally records for send().
-      if (!closing && onSocketError) onSocketError(toError(err));
+      // which is recorded for send().
+      readEnded = true;
+      if (closing) return;
+      reportSocketError(toError(err));
+      // The socket itself may still be open, with packets on their way out:
+      // it only counts as closed once close() has waited for those.
+      await released.promise;
     } finally {
       readEnded = true;
     }

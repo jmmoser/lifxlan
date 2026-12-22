@@ -284,6 +284,33 @@ describe('openLan', () => {
     await lan.close();
   });
 
+  test('a throwing onSocketError reaches onError instead of crashing the process', async () => {
+    const calls: unknown[][] = [];
+    const boom = new Error('callback failed');
+    const lan = await openLan({
+      address: '127.0.0.1',
+      onSocketError() { throw boom; },
+      onError(...args) {
+        calls.push(args);
+        throw new Error('onError failed'); // must not escape either
+      },
+    });
+    let sendCallback: ((err: Error) => void) | undefined;
+    lan.socket.send = (...args: unknown[]) => {
+      const callback = args.at(-1);
+      assert.ok(typeof callback === 'function');
+      sendCallback = (err) => { callback(err); };
+    };
+    lan.client.sendUnacknowledged(SetPower(false), Device({ serialNumber: SERIAL, address: '127.0.0.1' }));
+
+    // The socket calls both of these, so what they throw is an uncaught
+    // exception.
+    sendCallback?.(new Error('EHOSTUNREACH'));
+    lan.socket.emit('error', new Error('socket failed'));
+    assert.deepEqual(calls, [[boom], [boom]]);
+    await lan.close();
+  });
+
   test('rejects when the port is already taken', async () => {
     const squatter = dgram.createSocket('udp4');
     const port = await bind(squatter);

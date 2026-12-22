@@ -40,11 +40,12 @@ export interface OpenLanOptions extends DeviceEventHandlers {
   /**
    * Observes inbound datagrams that could not be decoded and errors thrown
    * by your callbacks: the `onMessage` tap (or a client's handler),
-   * `onAdded`, `onChanged`, `onRemoved`, and `devices.subscribe()` handlers.
-   * Forwarded to {@link Router} and {@link Devices}. `message` is the
-   * datagram being processed; it is absent when a registry callback threw.
-   * When omitted they are discarded, so neither a malformed packet nor a
-   * buggy callback can crash the process or stop reception.
+   * `onAdded`, `onChanged`, `onRemoved`, `devices.subscribe()` handlers, and
+   * `onSocketError`. Forwarded to {@link Router} and {@link Devices}.
+   * `message` is the datagram being processed; it is absent when a registry
+   * callback or `onSocketError` threw. When omitted they are discarded, so
+   * neither a malformed packet nor a buggy callback can crash the process or
+   * stop reception.
    */
   onError?: (error: unknown, message?: Uint8Array) => void;
   /**
@@ -119,6 +120,8 @@ export interface Wiring {
   client: Client;
   /** Feeds an inbound datagram to the router and the registry. */
   receive(message: Uint8Array, port: number, address: string): void;
+  /** Hands a socket error to `onSocketError`; what that throws goes to `onError`. */
+  reportSocketError(error: Error): void;
   /** See {@link Lan.close}. */
   close(): Promise<void>;
 }
@@ -142,7 +145,18 @@ export function wire(options: OpenLanOptions, transport: Transport): Wiring {
   function sent(err?: Error | null) {
     unsent -= 1;
     if (unsent === 0 && onAllSent) onAllSent();
-    if (err && onSocketError) onSocketError(err);
+    if (err) reportSocketError(err);
+  }
+
+  // Runs inside the socket's own callbacks, where a throw would be an uncaught
+  // exception (Node) or an unhandled rejection (Deno).
+  function reportSocketError(error: Error) {
+    if (!onSocketError) return;
+    try {
+      onSocketError(error);
+    } catch (err) {
+      try { options.onError?.(err); } catch { /* nor may a throwing onError */ }
+    }
   }
 
   const router = Router({
@@ -188,6 +202,7 @@ export function wire(options: OpenLanOptions, transport: Transport): Wiring {
       if (closing) return;
       devices.register(port, address, router.receive(message));
     },
+    reportSocketError,
     close() {
       if (!closing) {
         // Set before anything is disposed: onDisposed runs caller code, which

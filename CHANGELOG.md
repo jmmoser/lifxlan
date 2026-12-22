@@ -250,7 +250,10 @@ The rest are behaviour changes.
   Bun. `node:dgram` only queues a packet when `send()` returns, and closing
   the socket discarded the queue without an error, so switching a light off
   with `sendUnacknowledged()` and then closing did nothing. `close()` now
-  waits for them, as it already did on Deno.
+  waits for them, as it already did on Deno. There it now does so after a
+  receive error too.
+- An error thrown by `onSocketError` goes to `onError`, like those thrown by
+  the other callbacks. Nothing caught it before, so it crashed the process.
 - Registry events reach every subscriber in the order they happened. One
   raised from within a handler, say by calling `devices.remove()` in
   `onAdded`, was delivered at once, so subscribers further down the line heard

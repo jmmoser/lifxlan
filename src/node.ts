@@ -57,8 +57,6 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
     socket.once('close', resolve);
   });
 
-  const onSocketError = options.onSocketError;
-
   // Created before the socket is bound, so a rejected option (a NaN
   // defaultTimeoutMs) fails before the port is taken; the socket is closed
   // on that path all the same.
@@ -82,7 +80,7 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
     try { socket.close(); } catch { /* already closed */ }
     throw err;
   }
-  const { router, devices, client, receive, close } = wiring;
+  const { router, devices, client, receive, reportSocketError, close } = wiring;
 
   socket.on('message', (message, remote) => {
     receive(message, remote.port, remote.address);
@@ -112,9 +110,7 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
 
   // From here on the socket must not crash the process on a stray 'error'
   // event (dgram throws when the event has no listener) — forward or discard.
-  socket.on('error', (err) => {
-    if (onSocketError) onSocketError(err);
-  });
+  socket.on('error', reportSocketError);
 
   // Discovery broadcasts to 255.255.255.255; setBroadcast is only valid on a
   // bound socket, which is exactly the ordering bug this helper exists to
