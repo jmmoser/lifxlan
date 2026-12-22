@@ -202,7 +202,7 @@ group('Multi-packet exchanges', () => {
   const tilesClient = loopback((_header, respond) => {
     for (const packet of tilePackets) respond(Type.State64, packet);
   });
-  const get64 = Get64({ tileIndex: 0, tileCount: 5 });
+  const get64 = Get64({ tileIndex: 0, width: 8, tileCount: 5 });
   bench('Get64 (5 tiles)', async () => {
     await tilesClient.send(get64, device);
   });
@@ -229,7 +229,7 @@ group('Command construction', () => {
     SetExtendedColorZones({ zoneIndex: 0, colors: colors82 });
   });
   bench('Set64 (64 colors)', () => {
-    Set64({ tileIndex: 0, colors: colors64 });
+    Set64({ tileIndex: 0, width: 8, colors: colors64 });
   });
   bench('SetTileEffect (16 palette)', () => {
     SetTileEffect({ instanceId: 1, effectType: TileEffectType.MORPH, speedMs: 1000, durationNs: 0n, palette });

@@ -9,8 +9,6 @@ export type MultiZoneApplicationRequest = typeof MultiZoneApplicationRequest[key
 export const MultiZoneEffectType = {
   OFF: 0,
   MOVE: 1,
-  RESERVED1: 2,
-  RESERVED2: 3,
 } as const;
 
 export type MultiZoneEffectType = typeof MultiZoneEffectType[keyof typeof MultiZoneEffectType];

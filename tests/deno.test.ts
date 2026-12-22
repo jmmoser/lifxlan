@@ -15,8 +15,9 @@ import { Device } from '../src/devices.js';
 import { Type } from '../src/constants/index.js';
 import { encode, decodeHeader } from '../src/wire.js';
 import { GetPower } from '../src/commands/index.js';
-import { DisposedClientError, ValidationError } from '../src/errors.js';
+import { DisposedClientError, DisposedDevicesError, ValidationError } from '../src/errors.js';
 import { convertSerialNumberToTarget } from '../src/utils/index.js';
+import { received } from './helpers.js';
 
 const SERIAL = 'd073d5123456';
 const DEVICE_ADDR: DenoNetAddr = { transport: 'udp', hostname: '10.0.0.9', port: 56700 };
@@ -240,9 +241,58 @@ describe('openLan (deno)', () => {
     await lan[Symbol.asyncDispose]();
   });
 
+  test('close() keeps the socket open until packets still being sent are out', async () => {
+    conn = fakeConn();
+    let finishSend = () => {};
+    conn.send = () => new Promise((resolve) => { finishSend = () => { resolve(36); }; });
+    let socketClosed = false;
+    const close = conn.close;
+    conn.close = () => {
+      socketClosed = true;
+      close();
+    };
+    const lan = await openLan();
+    lan.client.sendUnacknowledged(GetPower(), Device({ serialNumber: SERIAL, address: DEVICE_ADDR.hostname }));
+    const closed = lan.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(socketClosed, false);
+    finishSend();
+    await closed;
+    assert.equal(socketClosed, true);
+  });
+
+  test('a read loop that fails because of close() is a normal shutdown', async () => {
+    // Today's Deno ends the iterator cleanly when the socket is closed. One
+    // that threw instead would not have anything worth reporting either.
+    conn = fakeConn();
+    const errors: Error[] = [];
+    conn.close = () => { conn.failReceive(new Error('BadResource')); };
+    const lan = await openLan({ onSocketError(err) { errors.push(err); } });
+    await lan.close();
+    assert.deepEqual(errors, []);
+  });
+
+  test('close() rejects pending lookups', async () => {
+    conn = fakeConn();
+    const lan = await openLan();
+    const lookup = lan.devices.waitFor(SERIAL, { timeoutMs: 0 });
+    await Promise.all([assert.rejects(lookup, DisposedDevicesError), lan.close()]);
+  });
+
+  test('an error thrown by a registry callback reaches onError, without a message', async () => {
+    conn = fakeConn();
+    const calls: unknown[][] = [];
+    const boom = new Error('callback failed');
+    const lan = await openLan({
+      onAdded() { throw boom; },
+      onError(...args) { calls.push(args); },
+    });
+    lan.devices.register(56700, DEVICE_ADDR.hostname, received(SERIAL));
+    assert.deepEqual(calls, [[boom]]);
+    await lan.close();
+  });
+
   test('discovery ends once close() begins instead of rebroadcasting forever', async () => {
-    // Deno's send() is async, so a closed socket only rejects; onSend must
-    // throw synchronously (as node:dgram does) for discover() to notice.
     conn = fakeConn();
     const lan = await openLan({ onSocketError() {} });
     const discovery = discover(lan.router, lan.devices, { intervalMs: 5, maxIntervalMs: 5 });

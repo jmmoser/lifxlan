@@ -1,11 +1,7 @@
 import * as Encoding from '../wire.js';
 import { Type, TileEffectSkyType } from '../constants/index.js';
 import { ValidationError } from '../errors.js';
-import type { TileEffectType } from '../constants/index.js';
 import type { AckOnlyCommand, Collector, Command } from './index.js';
-
-/** The pixel-grid row width of every current LIFX tile device. */
-const TILE_WIDTH = 8;
 
 export function GetDeviceChain() {
   return {
@@ -27,12 +23,16 @@ export interface Get64Options {
    * past the end never answers and the call waits for it until it times out.
    */
   tileCount?: number;
-  /** Leftmost pixel column to fetch. Defaults to 0 (use 0 with width 8). */
+  /** Leftmost pixel column to fetch. Defaults to 0, which is almost always what you want. */
   x?: number;
-  /** Topmost pixel row to fetch. Defaults to 0 (use 0 with width 8). */
+  /** Topmost pixel row to fetch. Defaults to 0. */
   y?: number;
-  /** Pixel-grid row width. Defaults to 8, which every current LIFX tile device uses. */
-  width?: number;
+  /**
+   * How many pixels make up a row of the device's grid: the `width` that
+   * GetDeviceChain reports for the tile. It differs between products (8 on
+   * the LIFX Tile, 5 on the Candle), and the wrong one scrambles the rows.
+   */
+  width: number;
   /**
    * Called once per distinct requested tile as its State64 packet arrives
    * (duplicates and tiles outside the requested range are ignored). Return
@@ -113,7 +113,7 @@ export function Get64(options: Get64Options) {
   return {
     type: Type.Get64,
     responseType: Type.State64,
-    payload: Encoding.encodeGet64(options.tileIndex, tileCount, options.x ?? 0, options.y ?? 0, options.width ?? TILE_WIDTH),
+    payload: Encoding.encodeGet64(options.tileIndex, tileCount, options.x ?? 0, options.y ?? 0, options.width),
     collect,
     defaultResponseMode: 'response',
   } satisfies Command<Encoding.State64[], 'response'>;
@@ -139,12 +139,16 @@ export interface Set64Options {
    * pixel count: `colors` is always one 64-pixel frame.
    */
   tileCount?: number;
-  /** Leftmost pixel column the frame starts at. Defaults to 0 (use 0 with width 8). */
+  /** Leftmost pixel column the frame starts at. Defaults to 0, which is almost always what you want. */
   x?: number;
-  /** Topmost pixel row the frame starts at. Defaults to 0 (use 0 with width 8). */
+  /** Topmost pixel row the frame starts at. Defaults to 0. */
   y?: number;
-  /** Pixel-grid row width. Defaults to 8, which every current LIFX tile device uses. */
-  width?: number;
+  /**
+   * How many of `colors` make up a row: the `width` that GetDeviceChain
+   * reports for the tile. It differs between products (8 on the LIFX Tile, 5
+   * on the Candle), and the wrong one scrambles the rows.
+   */
+  width: number;
   /** Transition time in milliseconds. Defaults to 0 (immediate). */
   durationMs?: number;
   /** The frame: up to 64 colors in row-major order. Missing entries stay zero. */
@@ -162,7 +166,7 @@ export function Set64(options: Set64Options): AckOnlyCommand & { payload: Uint8A
       options.tileCount ?? 1,
       options.x ?? 0,
       options.y ?? 0,
-      options.width ?? TILE_WIDTH,
+      options.width,
       options.durationMs ?? 0,
       options.colors,
     ),
@@ -183,13 +187,17 @@ export function GetTileEffect() {
 export interface SetTileEffectOptions {
   /** Caller-chosen identifier for this run of the effect. */
   instanceId: number;
-  effectType: TileEffectType;
+  /**
+   * The effect to run; see `TileEffectType`. Any number is accepted, so what
+   * GetTileEffect reported can be passed back to restore it.
+   */
+  effectType: number;
   /** Time one cycle of the effect takes, in milliseconds. */
   speedMs: number;
   /** How long the effect runs, in nanoseconds. 0 means until changed. */
   durationNs: bigint;
-  /** SKY effect only; ignored by other effects. Defaults to SUNRISE. */
-  skyType?: TileEffectSkyType;
+  /** SKY effect only; see `TileEffectSkyType`. Ignored by other effects. Defaults to SUNRISE. */
+  skyType?: number;
   /** SKY (CLOUDS) effect only; ignored by other effects. Defaults to 0. */
   cloudSaturationMin?: number;
   /** SKY (CLOUDS) effect only; ignored by other effects. Defaults to 0. */

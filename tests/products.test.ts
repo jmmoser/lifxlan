@@ -2,6 +2,7 @@ import { describe, test } from 'bun:test';
 import assert from 'node:assert';
 import { Products } from '../src/products.js';
 import type { VendorDefinition } from '../src/products.js';
+import { ValidationError } from '../src/errors.js';
 
 // A trimmed-down slice of the real products.json shape.
 const vendors: VendorDefinition[] = [
@@ -59,6 +60,46 @@ describe('products', () => {
     assert.equal(z.features.hev, false);
     // Upgrades are not applied without a firmware version.
     assert.equal(z.features.extended_multizone, false);
+  });
+
+  test('takes parsed JSON as it comes, without a cast', () => {
+    const parsed: unknown = JSON.parse(JSON.stringify(vendors));
+    assert.equal(Products(parsed).get(1, 89)?.name, 'LIFX Switch');
+    assert.deepEqual([...Products([])], []);
+  });
+
+  test('passes through capabilities it does not know about', () => {
+    const products = Products([{ vid: 1, name: 'LIFX', products: [{ pid: 999, name: 'New', features: { color: true, scent: 'pine' } }] }]);
+    const features: object | undefined = products.features(1, 999);
+    assert.ok(features && 'scent' in features);
+    assert.equal(features.scent, 'pine');
+  });
+
+  test('rejects data that is not the products list', () => {
+    const product = { pid: 1, name: 'x', features: {} };
+    const wrong: unknown[] = [
+      undefined,
+      null,
+      {},
+      { message: 'Not Found' },
+      [null],
+      [{ vid: '1', products: [] }],
+      [{ vid: 1 }],
+      [{ vid: 1, products: [null] }],
+      [{ vid: 1, products: [{ ...product, pid: undefined }] }],
+      [{ vid: 1, products: [{ ...product, upgrades: {} }] }],
+    ];
+    for (const data of wrong) {
+      assert.throws(
+        () => Products(data),
+        (error) => error instanceof ValidationError && error.parameter === 'vendors',
+        JSON.stringify(data),
+      );
+    }
+    // The likeliest mistake is passing the text before parsing it. The error
+    // must not quote the whole file back.
+    const text = JSON.stringify(vendors);
+    assert.throws(() => Products(text), /^ValidationError: Invalid vendors: string \(must be the parsed LIFX products\.json, an array of vendors\)$/);
   });
 
   test('features() without firmware returns the conservative baseline', () => {

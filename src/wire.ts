@@ -7,14 +7,8 @@
  * `encode*` payload builders here back the command factories and are not
  * public: a command's `payload` is the supported way to obtain those bytes.
  */
-import type {
-  Waveform,
-  MultiZoneApplicationRequest,
-  MultiZoneEffectType,
-  MultiZoneExtendedApplicationRequest,
-  TileEffectType,
-  TileEffectSkyType
-} from './constants/index.js';
+import { MultiZoneExtendedApplicationRequest } from './constants/index.js';
+import type { Waveform, MultiZoneApplicationRequest } from './constants/index.js';
 import { DecodeError, ValidationError } from './errors.js';
 import { HEX_BYTES } from './utils/core.js';
 
@@ -834,24 +828,30 @@ export function encodeGet64(tileIndex: number, tileCount: number, x: number, y: 
   return payload;
 }
 
+function writeZoneRange(bytes: Uint8Array, startIndex: number, endIndex: number): void {
+  writeIndex(bytes, 0, startIndex, 'startIndex');
+  writeIndex(bytes, 1, endIndex, 'endIndex');
+  if (endIndex < startIndex) {
+    throw new ValidationError('endIndex', endIndex, `must not be less than startIndex (${startIndex})`);
+  }
+}
+
 export function encodeGetColorZones(startIndex: number, endIndex: number): Uint8Array {
   const payload = new Uint8Array(2);
-  writeIndex(payload, 0, startIndex, 'startIndex');
-  writeIndex(payload, 1, endIndex, 'endIndex');
+  writeZoneRange(payload, startIndex, endIndex);
   return payload;
 }
 
 export function encodeSetColorZones(startIndex: number, endIndex: number, hue: number, saturation: number, brightness: number, kelvin: number, durationMs: number, apply: MultiZoneApplicationRequest): Uint8Array {
   const payload = new Uint8Array(15);
-  writeIndex(payload, 0, startIndex, 'startIndex');
-  writeIndex(payload, 1, endIndex, 'endIndex');
+  writeZoneRange(payload, startIndex, endIndex);
   writeHsbk(payload, 2, hue, saturation, brightness, kelvin);
   writeUint32(payload, 10, durationMs, 'durationMs');
   writeIndex(payload, 14, apply, 'apply');
   return payload;
 }
 
-export function encodeSetMultiZoneEffect(instanceId: number, effectType: MultiZoneEffectType, speedMs: number, durationNs: bigint, parameters: Uint8Array): Uint8Array {
+export function encodeSetMultiZoneEffect(instanceId: number, effectType: number, speedMs: number, durationNs: bigint, parameters: Uint8Array): Uint8Array {
   if (parameters.length > 32) {
     throw new ValidationError('parameters', parameters.length, 'must be at most 32 bytes');
   }
@@ -867,8 +867,10 @@ export function encodeSetMultiZoneEffect(instanceId: number, effectType: MultiZo
 }
 
 export function encodeSetExtendedColorZones(durationMs: number, apply: MultiZoneExtendedApplicationRequest, zoneIndex: number, colors: readonly Color[]): Uint8Array {
-  if (colors.length < 1 || colors.length > 82) {
-    throw new ValidationError('colors', colors.length, 'must contain between 1 and 82 colors');
+  // APPLY_ONLY applies what is already buffered and ignores this message's
+  // own colors, so it is the one request that needs none.
+  if (colors.length > 82 || (colors.length < 1 && apply !== MultiZoneExtendedApplicationRequest.APPLY_ONLY)) {
+    throw new ValidationError('colors', colors.length, 'must contain between 1 and 82 colors (or none with APPLY_ONLY)');
   }
   const payload = new Uint8Array(664);
   writeUint32(payload, 0, durationMs, 'durationMs');
@@ -924,7 +926,7 @@ export function encodeGetTileEffect(): Uint8Array {
   return new Uint8Array(2);
 }
 
-export function encodeSetTileEffect(instanceId: number, effectType: TileEffectType, speedMs: number, durationNs: bigint, skyType: TileEffectSkyType, cloudSaturationMin: number, cloudSaturationMax: number, palette: readonly Color[]): Uint8Array {
+export function encodeSetTileEffect(instanceId: number, effectType: number, speedMs: number, durationNs: bigint, skyType: number, cloudSaturationMin: number, cloudSaturationMax: number, palette: readonly Color[]): Uint8Array {
   if (palette.length > 16) {
     throw new ValidationError('palette', palette.length, 'must contain at most 16 colors');
   }

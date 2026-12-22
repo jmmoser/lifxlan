@@ -6,7 +6,7 @@
  * Run:
  *   deno run --allow-net --unstable-net examples/deno-discover.ts
  */
-import { Client, Devices, Router, GetService } from 'npm:lifxlan';
+import { Client, Devices, Router, GetService } from 'npm:lifxlan@^1.0.0-rc.1';
 
 const socket = Deno.listenDatagram({
   hostname: '0.0.0.0',

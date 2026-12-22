@@ -4,7 +4,7 @@ import { Devices, Device, type RegistrationMessage } from '../src/devices.js';
 import { Router } from '../src/router.js';
 import { encode } from '../src/wire.js';
 import { Type } from '../src/constants/index.js';
-import { DeviceRemovedError, TimeoutError, ValidationError } from '../src/errors.js';
+import { DeviceRemovedError, DisposedDevicesError, TimeoutError, ValidationError } from '../src/errors.js';
 import { received } from './helpers.js';
 
 describe('devices', () => {
@@ -743,6 +743,147 @@ describe('devices lookup', () => {
     const device = await pending;
     expect(device.address).toBe('10.0.0.1');
     expect(devices.get('d073d5aa0001')).toBe(device);
+  });
+});
+
+describe('devices onError', () => {
+  test('receives whatever a constructor callback or a subscriber throws', () => {
+    const errors: unknown[] = [];
+    const devices = Devices({
+      onAdded() { throw 'constructor onAdded'; },
+      onChanged() { throw 'constructor onChanged'; },
+      onRemoved() { throw 'constructor onRemoved'; },
+      onError(error) { errors.push(error); },
+    });
+    devices.subscribe({
+      onAdded() { throw 'subscriber onAdded'; },
+      onDisposed() { throw 'subscriber onDisposed'; },
+    });
+
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    devices.register(56700, '10.0.0.2', received('d073d5aa0001'));
+    devices.remove('d073d5aa0001');
+    devices.dispose();
+
+    expect(errors).toEqual([
+      'constructor onAdded',
+      'subscriber onAdded',
+      'constructor onChanged',
+      'constructor onRemoved',
+      'subscriber onDisposed',
+    ]);
+  });
+
+  test('a throwing onError does not escape or stop the other handlers', () => {
+    const events: string[] = [];
+    const devices = Devices({
+      onAdded() { throw new Error('user bug'); },
+      onError() { throw new Error('another user bug'); },
+    });
+    devices.subscribe({ onAdded(device) { events.push(device.serialNumber); } });
+
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    expect(events).toEqual(['d073d5aa0001']);
+    expect(devices.size).toBe(1);
+  });
+});
+
+describe('devices dispose', () => {
+  test('rejects every pending waitFor(), with or without a timeout', async () => {
+    const devices = Devices();
+    const signal = new AbortController().signal;
+    const detached = spyOn(signal, 'removeEventListener');
+    const pending = [
+      devices.waitFor('d073d5aa0001'),
+      devices.waitFor('d073d5aa0001', { timeoutMs: 0 }),
+      devices.waitFor('d073d5aa0002', { timeoutMs: 0, signal }),
+    ];
+    devices.dispose();
+    for (const result of await Promise.allSettled(pending)) {
+      assert.ok(result.status === 'rejected');
+      assert.ok(result.reason instanceof DisposedDevicesError);
+    }
+    // A long-lived signal must not keep a settled lookup's listener.
+    expect(detached).toHaveBeenCalledTimes(1);
+  });
+
+  test('later lookups and subscriptions fail, but found devices stay readable', async () => {
+    const devices = Devices();
+    const device = devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    devices.dispose();
+
+    await assert.rejects(devices.waitFor('d073d5aa0001'), DisposedDevicesError);
+    await assert.rejects(devices.waitFor('d073d5aa0002'), DisposedDevicesError);
+    assert.throws(() => devices.subscribe({}), DisposedDevicesError);
+
+    assert.equal(devices.get('d073d5aa0001'), device);
+    assert.equal(devices.has('d073d5aa0001'), true);
+    assert.equal(devices.size, 1);
+    assert.deepEqual([...devices], [device]);
+    assert.equal(devices.remove('d073d5aa0001'), true);
+    assert.equal(devices.size, 0);
+  });
+
+  test('register() ignores what arrives afterwards instead of throwing', () => {
+    // It runs in the socket's receive path, where a throw is an uncaught
+    // exception, and a socket can deliver a datagram late.
+    const events: string[] = [];
+    const devices = Devices({
+      onAdded() { events.push('added'); },
+      onChanged() { events.push('changed'); },
+    });
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    devices.dispose();
+
+    assert.equal(devices.register(56700, '10.0.0.9', received('d073d5aa0001')), undefined);
+    assert.equal(devices.register(56700, '10.0.0.2', received('d073d5aa0002')), undefined);
+    assert.equal(devices.get('d073d5aa0001')?.address, '10.0.0.1');
+    assert.equal(devices.size, 1);
+    assert.deepEqual(events, ['added']);
+  });
+
+  test('onDisposed runs once per subscription, and no callback follows it', () => {
+    const events: string[] = [];
+    const devices = Devices({ onRemoved() { events.push('removed'); } });
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    devices.subscribe({
+      onDisposed() {
+        events.push('first');
+        devices.dispose();
+        devices.remove('d073d5aa0001');
+      },
+      onRemoved() { events.push('removed'); },
+    });
+    const unsubscribe = devices.subscribe({ onDisposed() { events.push('unsubscribed'); } });
+    unsubscribe();
+    devices.subscribe({ onDisposed() { events.push('second'); } });
+
+    devices.dispose();
+    devices.dispose();
+    expect(events).toEqual(['first', 'second']);
+  });
+
+  test('disposing from within a handler skips the handlers that have not run yet', () => {
+    const events: string[] = [];
+    const devices = Devices({
+      onAdded() {
+        events.push('first');
+        devices.dispose();
+      },
+    });
+    devices.subscribe({
+      onAdded() { events.push('second'); },
+      onDisposed() { events.push('disposed'); },
+    });
+    devices.register(56700, '10.0.0.1', received('d073d5aa0001'));
+    expect(events).toEqual(['first', 'disposed']);
+  });
+
+  test('Symbol.dispose does the same, for a using declaration', async () => {
+    const devices = Devices();
+    const pending = devices.waitFor('d073d5aa0001', { timeoutMs: 0 });
+    devices[Symbol.dispose]();
+    await assert.rejects(pending, DisposedDevicesError);
   });
 });
 

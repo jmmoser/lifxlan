@@ -1294,6 +1294,7 @@ describe('client', () => {
     const command = Get64({
       tileIndex: 0,
       tileCount: 2,
+      width: 8,
       onResponse(tile) {
         seen.push(tile.tileIndex);
         return false;
@@ -1317,6 +1318,38 @@ describe('client', () => {
     });
     const client = Client({ router });
     assert.equal(await client.send(GetPower(), sharedDevice, { responseMode: 'both' }), 0);
+    client.dispose();
+  });
+
+  test('both mode ignores a StateUnhandled that follows the response', async () => {
+    const router = Router({
+      onSend(message) {
+        const { source, target, sequence } = decodeHeader(message);
+        const reply = (type: number, payload?: Uint8Array) => {
+          router.receive(encode(false, source, target, false, false, sequence, type, payload));
+        };
+        reply(Type.StatePower, new Uint8Array([0xFF, 0xFF]));
+        // The request was answered, so the device did handle it: this is a
+        // stray, and must not turn a success into a rejection.
+        reply(Type.StateUnhandled, new Uint8Array([Type.GetPower, 0]));
+        reply(Type.Acknowledgement);
+      },
+    });
+    const client = Client({ router });
+    assert.equal(await client.send(GetPower(), sharedDevice, { responseMode: 'both' }), 0xFFFF);
+    client.dispose();
+  });
+
+  test('both mode still rejects a StateUnhandled that follows only the ack', async () => {
+    const router = Router({
+      onSend(message) {
+        const { source, target, sequence } = decodeHeader(message);
+        router.receive(encode(false, source, target, false, false, sequence, Type.Acknowledgement));
+        router.receive(encode(false, source, target, false, false, sequence, Type.StateUnhandled, new Uint8Array([Type.GetPower, 0])));
+      },
+    });
+    const client = Client({ router });
+    await assert.rejects(client.send(GetPower(), sharedDevice, { responseMode: 'both' }), UnhandledCommandError);
     client.dispose();
   });
 

@@ -22,11 +22,14 @@ import {
   SetTileEffect,
   TileEffectType,
   TileEffectSkyType,
+  Type,
   StateTileEffect,
   State64,
   Device,
   LightState
 } from '../src/index.js';
+import { discover } from '../src/discovery.js';
+import { openLan } from '../src/node.js';
 
 /**
  * Integration/End-to-End Tests for LIFX Device Discovery and Control
@@ -38,30 +41,10 @@ import {
  * Requirements:
  * - At least one LIFX regular light (not tile/special device) must be available on the local network
  * - Optionally, one or more LIFX tile devices for comprehensive tile testing
+ * - Optionally, a LIFX Switch, to see how it answers a command it does not support
  * - The devices should be powered on and responsive with good WiFi signal (>-70dBm)
  * - Network must allow UDP broadcast on port 56700
  */
-
-/**
- * Type guard to check if a number is a valid TileEffectType
- */
-function isTileEffectType(value: number): value is TileEffectType {
-  return value === TileEffectType.OFF || 
-         value === TileEffectType.RESERVED1 || 
-         value === TileEffectType.MORPH || 
-         value === TileEffectType.FLAME || 
-         value === TileEffectType.RESERVED2 || 
-         value === TileEffectType.SKY;
-}
-
-/**
- * Type guard to check if a number is a valid TileEffectSkyType
- */
-function isTileEffectSkyType(value: number): value is TileEffectSkyType {
-  return value === TileEffectSkyType.SUNRISE || 
-         value === TileEffectSkyType.SUNSET || 
-         value === TileEffectSkyType.CLOUDS;
-}
 
 /**
  * Safe function to log tile device info when available
@@ -82,6 +65,19 @@ function logTileDeviceSummary(device: Device | null, info: { device: Device; sig
   }
 }
 
+// Product IDs by their `matrix`, `multizone` and `relays` features in LIFX's products.json
+const MATRIX_PRODUCTS = [
+  55, 57, 68, 137, 138, 171, 172, 173, 174, 176, 177, 185, 186, 201, 202, 215, 216, 217, 218, 219,
+  220, 221, 222, 229, 263, 264, 265, 266, 267, 268, 275, 276,
+];
+const MULTIZONE_PRODUCTS = [
+  31, 32, 38, 56, 117, 118, 119, 120, 141, 142, 143, 144, 151, 152, 161, 162, 203, 204, 205, 206,
+  207, 208, 211, 213, 214, 279, 300,
+];
+const RELAY_PRODUCTS = [
+  70, 71, 84, 89, 115, 116, 226,
+];
+
 /**
  * Identifies device type based on product ID
  * @param product Product ID from device version info
@@ -89,17 +85,17 @@ function logTileDeviceSummary(device: Device | null, info: { device: Device; sig
  */
 function identifyDeviceType(product: number): 'light' | 'tile' | 'multizone' | 'relay' {
   // Tile/Matrix devices
-  if ([55, 57, 68, 171, 173, 176, 177, 201, 202, 217, 218, 219, 220, 221, 222].includes(product)) {
+  if (MATRIX_PRODUCTS.includes(product)) {
     return 'tile';
   }
   
   // MultiZone devices (strips)
-  if ([31, 32, 38].includes(product)) {
+  if (MULTIZONE_PRODUCTS.includes(product)) {
     return 'multizone';
   }
   
   // Relay devices (switches/buttons)
-  if ([70, 71, 89, 158, 159].includes(product)) {
+  if (RELAY_PRODUCTS.includes(product)) {
     return 'relay';
   }
   
@@ -459,11 +455,13 @@ describe('LIFX Integration Tests', () => {
           // Get tile device chain information
           console.log('  Getting tile device chain...');
           const deviceChain = await client.send(GetDeviceChain(), selectedTileDevice!);
-          console.log(`  Device chain: ${deviceChain.devices.length} tiles`);
+          // Rows differ in length between products: 8 pixels on a Tile, 5 on a Candle
+          const width = deviceChain.devices[0]!.width;
+          console.log(`  Device chain: ${deviceChain.devices.length} tiles, ${width} pixels wide`);
 
           // Get current tile state for restoration
           console.log('  Capturing original tile state...');
-          const tileStates = await client.send(Get64({ tileIndex: 0, tileCount: deviceChain.devices.length, width: 8 }), selectedTileDevice!);
+          const tileStates = await client.send(Get64({ tileIndex: 0, tileCount: deviceChain.devices.length, width }), selectedTileDevice!);
           originalTileStates = tileStates;
           console.log(`  Captured state for ${tileStates.length} tiles`);
           
@@ -488,7 +486,7 @@ describe('LIFX Integration Tests', () => {
             fullColors.push(testColors[i % testColors.length]!);
           }
           
-          await client.send(Set64({ tileIndex: 0, tileCount: deviceChain.devices.length, width: 8, durationMs: 1000, colors: fullColors }), selectedTileDevice!);
+          await client.send(Set64({ tileIndex: 0, tileCount: deviceChain.devices.length, width, durationMs: 1000, colors: fullColors }), selectedTileDevice!);
           console.log('  Applied test colors to tiles');
           
           // Wait for color change
@@ -534,35 +532,18 @@ describe('LIFX Integration Tests', () => {
           // Wait for effect to stop
           await new Promise(resolve => setTimeout(resolve, 300));
           
-          // Restore original colors
-          if (originalTileStates && originalTileStates.length > 0) {
-            const originalColors = originalTileStates.flatMap((tile: State64) => tile.colors || []);
-            if (originalColors.length > 0) {
-              await client.send(Set64({ tileIndex: 0, tileCount: deviceChain.devices.length, width: 8, durationMs: 1000, colors: originalColors }), selectedTileDevice!);
-              console.log('  Restored original tile colors');
-              
-              // Wait for restoration to complete
-              await new Promise(resolve => setTimeout(resolve, 300));
-            }
+          // Restore original colors. One message carries one tile's colors.
+          for (const tile of originalTileStates) {
+            await client.send(Set64({ ...tile, durationMs: 1000 }), selectedTileDevice!);
           }
+          console.log('  Restored original tile colors');
+          
+          // Wait for restoration to complete
+          await new Promise(resolve => setTimeout(resolve, 300));
           
           // Restore original effect if it wasn't OFF
-          if (originalTileEffect && originalTileEffect.effectType !== TileEffectType.OFF) {
-            const effectType = isTileEffectType(originalTileEffect.effectType) ? originalTileEffect.effectType : TileEffectType.OFF;
-            const skyType = (originalTileEffect.skyType !== undefined && isTileEffectSkyType(originalTileEffect.skyType)) 
-              ? originalTileEffect.skyType 
-              : TileEffectSkyType.SUNRISE;
-            
-            await client.send(SetTileEffect({
-              instanceId: originalTileEffect.instanceId || 0,
-              effectType,
-              speedMs: originalTileEffect.speedMs || 50,
-              durationNs: originalTileEffect.durationNs,
-              skyType,
-              cloudSaturationMin: originalTileEffect.cloudSaturationMin || 50,
-              cloudSaturationMax: originalTileEffect.cloudSaturationMax || 180,
-              palette: originalTileEffect.palette || [],
-            }), selectedTileDevice!);
+          if (originalTileEffect.effectType !== TileEffectType.OFF) {
+            await client.send(SetTileEffect(originalTileEffect), selectedTileDevice!);
             console.log('  Restored original tile effect');
           }
           
@@ -591,6 +572,46 @@ describe('LIFX Integration Tests', () => {
     } finally {
       // Cleanup
       socket.close();
+    }
+  });
+
+  test('should report how a switch answers a command it does not support', async () => {
+    // LIFX documents that a switch answers StateUnhandled, but not whether it
+    // acknowledges the command first. If it does, send() in its default mode
+    // resolves for a command the switch ignored.
+    const replies: Array<{ serialNumber: string; type: number }> = [];
+    const lan = await openLan({
+      onMessage({ header, serialNumber }) {
+        replies.push({ serialNumber, type: header.type });
+      },
+    });
+
+    try {
+      let switches = 0;
+      for await (const device of discover(lan.router, lan.devices, { timeoutMs: 1000 })) {
+        const version = await lan.client.send(GetVersion(), device).catch(() => undefined);
+        if (version === undefined || identifyDeviceType(version.product) !== 'relay') continue;
+        switches++;
+
+        replies.length = 0;
+        const outcome = await lan.client.send(SetColor({ hue: 0, saturation: 0, brightness: 65535, kelvin: 3500 }), device).then(
+          () => 'resolved',
+          (error) => `rejected with ${error}`,
+        );
+        // Whichever reply settled send(), leave time for the other one
+        await new Promise(resolve => setTimeout(resolve, 300));
+
+        const types = replies.filter((reply) => reply.serialNumber === device.serialNumber).map((reply) => reply.type);
+        const names = types.map((type) => Object.entries(Type).find(([, value]) => value === type)?.[0] ?? type);
+        console.log(`🔀 Switch ${device.serialNumber} (Product: ${version.product}) answered SetColor with: ${names.join(', then ')}`);
+        console.log(`   send() ${outcome}`);
+        assert.ok(types.includes(Type.StateUnhandled), 'A switch should answer an unsupported command with StateUnhandled');
+      }
+      if (switches === 0) {
+        console.log('ℹ️ No switch found - skipped');
+      }
+    } finally {
+      await lan.close();
     }
   });
 });

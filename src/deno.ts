@@ -16,7 +16,7 @@
 
 import { wire } from './lan.js';
 
-import type { Lan as LanOf, OpenLanOptions } from './lan.js';
+import type { Lan as LanOf, OpenLanOptions, Wiring } from './lan.js';
 
 export type { OpenLanOptions };
 
@@ -73,10 +73,10 @@ function toError(err: unknown): Error {
  * import { discover } from 'npm:lifxlan/discovery';
  *
  * const { client, devices, router, close } = await openLan();
- * using discovery = discover(router, devices);
+ * discover(router, devices);
  * const device = await devices.waitFor('d07123456789');
  * await client.send(SetPower(true), device);
- * await close();
+ * await close(); // ends the discovery too
  * ```
  */
 export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
@@ -93,61 +93,53 @@ export async function openLan(options: OpenLanOptions = {}): Promise<Lan> {
 
   // Created before the read loop starts, so a rejected option (a NaN
   // defaultTimeoutMs) releases the socket instead of leaking it.
-  let wired: ReturnType<typeof wire>;
+  let wiring: Wiring;
   try {
-    wired = wire(options, (message, port, address) => {
-      // Deno's send() is async, so a closed socket only rejects; throw
-      // synchronously instead, as node:dgram does, so senders that stop on a
-      // throwing transport (discover()) end — once close() has begun, or
-      // once the read loop has ended (the caller closed the raw socket, or
-      // reception failed), since no reply could arrive then anyway.
-      if (closing || readEnded) {
-        throw new Error('socket closed');
-      }
-      // A rejection here would otherwise be an unhandled promise rejection
-      // per packet.
-      socket.send(message, { transport: 'udp', hostname: address, port }).catch((err) => {
-        if (onSocketError) onSocketError(toError(err));
-      });
+    wiring = wire(options, {
+      send(message, port, address, done) {
+        // Deno's send() is async, so a closed socket only rejects; throw
+        // synchronously instead, as node:dgram does, so senders that stop on
+        // a throwing transport (discover()) end once the read loop has: the
+        // caller closed the raw socket, or reception failed, and no reply
+        // could arrive then anyway.
+        if (readEnded) {
+          throw new Error('socket closed');
+        }
+        // A rejection left alone would be an unhandled promise rejection
+        // per packet.
+        socket.send(message, { transport: 'udp', hostname: address, port })
+          .then(() => done(), (err) => done(toError(err)));
+      },
+      close() {
+        closing = true;
+        socket.close();
+      },
+      closed() {
+        return reading;
+      },
     });
   } catch (err) {
     try { socket.close(); } catch { /* already closed */ }
     throw err;
   }
-  const { router, devices, client } = wired;
+  const { router, devices, client, receive, close } = wiring;
 
   const reading = (async () => {
     try {
       for await (const [message, remote] of socket) {
         if (remote.transport !== 'udp') continue;
-        devices.register(remote.port, remote.hostname, router.receive(message));
+        receive(message, remote.port, remote.hostname);
       }
     } catch (err) {
       // Deno's iterator ends cleanly on close(); should a version instead
       // surface the BadResource, that's still normal shutdown. Anything
       // else ended reception unexpectedly. Either way the loop has ended,
-      // which the finally records for onSend.
+      // which the finally records for send().
       if (!closing && onSocketError) onSocketError(toError(err));
     } finally {
       readEnded = true;
     }
   })();
-
-  let closed: Promise<void> | undefined;
-  function close(): Promise<void> {
-    if (!closed) {
-      closing = true;
-      client.dispose();
-      try {
-        socket.close();
-      } catch {
-        // The caller closed the raw socket themselves; close() has nothing
-        // left to release.
-      }
-      closed = reading;
-    }
-    return closed;
-  }
 
   return {
     router,

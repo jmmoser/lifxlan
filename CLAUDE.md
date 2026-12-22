@@ -38,7 +38,7 @@ This is a TypeScript library for the LIFX LAN protocol that works across Node.js
 
 - **Client** (`src/client.ts`): High-level interface for device communication. Handles message sending/receiving with timeout handling and response correlation. Tracks a per-device sequence number internally. Supports both acknowledged and unacknowledged message patterns.
 
-- **Devices** (`src/devices.ts`): Device registry that tracks discovered LIFX devices on the network, maintaining their network addresses and connection state.
+- **Devices** (`src/devices.ts`): Device registry that tracks discovered LIFX devices on the network, maintaining their network addresses. Its `dispose()` ends everything that waits on it: `waitFor()` rejects and `discover()` finishes (through `subscribe({ onDisposed })`).
 
 There is deliberately no group registry: a device's group (UUID + label, set by `SetGroup()`, reported as `StateGroup` via `GetGroup()`) is just a device property, and collecting devices by group is left to callers (see the README's Device Groups recipe).
 
@@ -54,7 +54,7 @@ There is deliberately no group registry: a device's group (UUID + label, set by 
 
 The package root (`src/index.ts`) contains only passive building blocks. Optional pieces live behind subpath exports so unused code costs nothing:
 
-- `lifxlan/node` (`src/node.ts`): batteries-included socket wiring for Node.js/Bun — `openLan()` binds a `node:dgram` socket and returns a Router + Devices + Client connected to it (options, return shape, and the Router/Devices/Client construction are shared with the Deno twin through the internal `src/lan.ts`)
+- `lifxlan/node` (`src/node.ts`): batteries-included socket wiring for Node.js/Bun — `openLan()` binds a `node:dgram` socket and returns a Router + Devices + Client connected to it (options, return shape, the Router/Devices/Client construction, and the whole `close()` sequence are shared with the Deno twin through the internal `src/lan.ts`; each twin only supplies its socket as a `Transport`)
 - `lifxlan/deno` (`src/deno.ts`): the Deno twin of `lifxlan/node`, over `Deno.listenDatagram`; declares its own minimal structural Deno types so the Node toolchain typechecks it (unit-tested in bun via a mocked `Deno` global, runtime-tested by `scripts/smoke-deno.mjs`)
 - `lifxlan/discovery` (`src/discovery.ts`): the one timer-driven helper — repeats the GetService broadcast on a widening backoff (default 1s, ×4 per broadcast, capped at 1 minute)
 - `lifxlan/products` (`src/products.ts`): capability lookup from the official LIFX products.json (and its `PRODUCTS_URL`); takes parsed data, never fetches

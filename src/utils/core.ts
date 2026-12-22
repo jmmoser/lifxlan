@@ -37,15 +37,15 @@ export function PromiseWithResolvers<T>(): {
 export function getRssiStatus(rssi: number) {
   if (rssi === 200) return 'none';
 
-  if (rssi < -80 || rssi === 4 || rssi === 5 || rssi === 6) {
+  if (rssi <= -80 || rssi === 4 || rssi === 5 || rssi === 6) {
     return 'very bad';
   }
 
-  if (rssi < -70 || (rssi >= 7 && rssi <= 11)) {
+  if (rssi <= -70 || (rssi >= 7 && rssi <= 11)) {
     return 'somewhat bad';
   }
 
-  if (rssi < -60 || (rssi >= 12 && rssi <= 16)) {
+  if (rssi <= -60 || (rssi >= 12 && rssi <= 16)) {
     return 'alright';
   }
 

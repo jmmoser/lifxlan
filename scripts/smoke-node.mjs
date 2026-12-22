@@ -8,15 +8,19 @@
  * Build first: `bun run build`.
  */
 import dgram from 'node:dgram';
-import { Device, Type, GetPower } from '../dist/index.js';
+import { Device, Type, GetPower, SetPower } from '../dist/index.js';
+import { discover } from '../dist/discovery.js';
 import { encode, decodeHeader } from '../dist/encoding.js';
 import { openLan } from '../dist/node.js';
 
 const SERIAL = 'd073d5123456';
 
 const fake = dgram.createSocket('udp4');
+let gotLastPacket;
+const lastPacket = new Promise((resolve) => { gotLastPacket = resolve; });
 fake.on('message', (message, remote) => {
   const header = decodeHeader(message);
+  if (header.type === Type.SetPower) gotLastPacket();
   if (header.type !== Type.GetPower) return;
   const reply = encode(
     false, header.source, header.target, false, false, header.sequence,
@@ -43,6 +47,34 @@ if (lan.devices.get(SERIAL)?.port !== fakePort) {
   throw new Error('reply did not register the device');
 }
 
+// close() has to deliver a packet sent just before it, end a running
+// discovery, and settle a pending lookup.
+let waitingFor = 'close()';
+const watchdog = setTimeout(() => {
+  console.error(`timed out waiting for ${waitingFor}`);
+  process.exit(1);
+}, 3000);
+lan.client.sendUnacknowledged(SetPower(false), device);
+const discovery = discover(lan.router, lan.devices, { broadcastAddress: '127.0.0.1' });
+const lookup = lan.devices.waitFor('d073d5000000', { timeoutMs: 0 }).then(() => undefined, (err) => err.name);
 await lan.close();
+
+waitingFor = 'the packet sent right before close()';
+await lastPacket;
+
+waitingFor = 'discover() to end';
+const found = [];
+for await (const { serialNumber } of discovery) found.push(serialNumber);
+if (found.join() !== SERIAL) {
+  throw new Error(`discovery yielded [${found}], expected [${SERIAL}]`);
+}
+
+waitingFor = 'the pending waitFor() to reject';
+const reason = await lookup;
+if (reason !== 'DisposedDevicesError') {
+  throw new Error(`the pending waitFor() ended with ${reason}`);
+}
+clearTimeout(watchdog);
+
 await new Promise((resolve) => fake.close(resolve));
 console.log('node smoke ok');

@@ -137,6 +137,14 @@ function registerHandler(
         return;
       }
 
+      // In 'both' mode a complete response can precede the ack. The device
+      // has handled the request then, and only the ack is still wanted: a
+      // duplicate State packet must not reach a completed collector, nor a
+      // stray StateUnhandled reject a request that was answered.
+      if (receivedResponse) {
+        return;
+      }
+
       if (type === Type.StateUnhandled) {
         // Decoding runs inside the socket's receive path, so a truncated
         // StateUnhandled (which anyone on the LAN can send) must reject this
@@ -171,9 +179,7 @@ function registerHandler(
       // device sends anyway (Get messages are always answered) is not
       // decoded: a failing decoder or a throwing onResponse callback must
       // not reject a call that only asked for the acknowledgement.
-      // In 'both' mode a complete response can precede the ack. Keep the
-      // first result and never call a completed collector again.
-      if (ackMode === 'ack-only' || receivedResponse) {
+      if (ackMode === 'ack-only') {
         return;
       }
 

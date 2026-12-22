@@ -86,6 +86,9 @@ changes what goes over the wire.
 - `PRODUCTS_URL` is exported from `lifxlan/products`, next to the `Products`
   it feeds, not from the package root. `Direction` is no longer exported: no
   API took it.
+- The `RESERVED*` values are gone from `ServiceType`, `MultiZoneEffectType`
+  and `TileEffectType`. They stood for numbers LIFX has not assigned yet, so
+  giving one its real name later would have been a breaking change.
 - **Every numeric field is validated against its wire width.** Before, only
   uint32 fields were checked; the rest wrapped silently, so
   `SetColor({ hue: 70000, brightness: -1, kelvin: NaN })` sent hue 4464 at
@@ -97,6 +100,8 @@ changes what goes over the wire.
   that are not integers in 0–255; `skewRatio` outside -32768–32767; cloud
   saturation outside 0–255; a non-finite `cycles` or tile position; a
   `SetExtendedColorZones` `zoneIndex` that is not an integer in 0–65535.
+  So is a `GetColorZones` or `SetColorZones` range that runs backwards
+  (`endIndex` below `startIndex`).
   Lengths that were silently cut are rejected too: effect `parameters` over
   32 bytes, a button action `target` over 16 bytes, more than 8 buttons or 5
   actions. Fractional magnitudes are still accepted and truncated.
@@ -131,7 +136,9 @@ The rest are behaviour changes.
   exception from the `lifxlan/node` socket and ended the `lifxlan/deno` read
   loop, so nothing more was received. Code that wrapped `receive()` in
   try/catch to observe these errors must pass `onError` now; `openLan()` on
-  both runtimes accepts and forwards a new `onError` option.
+  both runtimes accepts and forwards a new `onError` option, which also gets
+  errors thrown by the registry's callbacks (see Added). Those have no
+  datagram to go with them, so its second argument, `message`, is optional.
 - `Device({ serialNumber, target })` throws `ValidationError` when both are
   given and the serial is not valid hex or names a different device than the
   target. Such a device sent to one device while correlating replies under
@@ -155,6 +162,14 @@ The rest are behaviour changes.
 - `'ack-only'` exchanges no longer decode the State packet a Get still gets
   back, so a multi-packet command's `onResponse` (e.g. `GetColorZones`) is
   not called in ack-only mode. See Fixed.
+- `onResponse` of `GetColorZones` and `GetExtendedColorZones` is called only
+  for packets that report a requested zone for the first time, as `Get64`'s
+  already was for tiles. It used to see UDP duplicates and, for
+  `GetColorZones`, packets outside the requested range.
+- `lan.close()` disposes the registry as well as the client: a pending
+  `devices.waitFor()` rejects with the new `DisposedDevicesError` instead of
+  waiting for its timeout, and a running `discover()` ends at once instead of
+  at its next broadcast. `devices.get()` and iteration keep working.
 - On `lifxlan/deno`, sending through the router throws synchronously (and
   `send()` rejects at once) once `close()` begins or the read loop ends —
   including after a receive error, which ends Deno's reception for good.
@@ -192,8 +207,22 @@ The rest are behaviour changes.
   (except `GetColorZones`, whose collector tells its two reply types apart). A
   `StateUnhandled` naming a request type other than the command's own is
   ignored the same way.
-- `Get64` and `Set64` default `width` to 8, the row width of every current
-  LIFX tile device.
+- `devices.dispose()` (and `Symbol.dispose`) shuts a registry down: pending
+  and later `waitFor()` calls reject with `DisposedDevicesError`, and
+  `discover()` ends. Call it when you close a socket you wired yourself;
+  `lan.close()` does it for you. `devices.subscribe()` takes a matching
+  `onDisposed` handler.
+- `Devices({ onError })` receives errors thrown by `onAdded`, `onChanged`,
+  `onRemoved` and `subscribe()` handlers. They were discarded with no way to
+  see them, even with an `onError` passed to `openLan()`.
+- `SetTileEffect()` and `SetMultiZoneEffect()` accept what `GetTileEffect()`
+  and `GetMultiZoneEffect()` resolved with, so an effect can be saved and
+  restored: `effectType` and `skyType` are plain numbers, as they are in the
+  decoded types. It worked before, but did not type-check.
+- `Products()` takes `unknown`, the type of parsed JSON, so
+  `Products(await response.json())` compiles without a cast. Data that is not
+  the products list (the unparsed text, an error body) throws a
+  `ValidationError` that says so, instead of a `TypeError`.
 - `client.broadcast(command, { address, port })` and
   `discover(router, devices, { broadcastAddress })` send the broadcast to a
   chosen address instead of always `255.255.255.255`. On a host with several
@@ -217,9 +246,28 @@ The rest are behaviour changes.
   failed to compile because the accepted modes were a conditional on `T`,
   which stays unresolved inside such a function. Such a function still
   cannot be handed a command with no decoder.
+- Packets sent right before `lan.close()` are no longer lost on Node.js and
+  Bun. `node:dgram` only queues a packet when `send()` returns, and closing
+  the socket discarded the queue without an error, so switching a light off
+  with `sendUnacknowledged()` and then closing did nothing. `close()` now
+  waits for them, as it already did on Deno.
+- `err.name` survives minification. It was read from the class, which a
+  bundler renames, so a check like `err.name === 'TimeoutError'` failed in a
+  minified application.
+- `JSON.stringify()` works on every library error. A bigint in its `context`,
+  such as an invalid `durationNs`, made it throw a `TypeError`; such values
+  now appear as text. Building a `ValidationError` for a symbol or a
+  null-prototype object no longer throws a `TypeError` either.
+- Errors capture their stack once instead of twice, which takes roughly 40%
+  off the cost of a `client.send()` on Node.js 22.
+- `getRssiStatus()` includes its thresholds, as LIFX's pseudo-code does: -80,
+  -70 and -60 dBm were each reported one level too good.
+- `SetExtendedColorZones` accepts an empty `colors` with
+  `apply: APPLY_ONLY`, which applies what earlier messages buffered and
+  ignores its own colors.
 - In `'both'` mode, `send()` keeps the first complete response while waiting
-  for the acknowledgement. Later packets cannot change that result or call
-  `onResponse` again after it returned `false`.
+  for the acknowledgement. Later packets, a `StateUnhandled` included, cannot
+  change that result or call `onResponse` again after it returned `false`.
 - Disposing a client during command preparation prevents transmission.
   `send()` rejects with `DisposedClientError` even with timeouts disabled.
 - `devices.register()` matches mixed-case serial numbers from custom decoders

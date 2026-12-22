@@ -22,7 +22,7 @@ bun examples/discover.ts
 node examples/discover.ts
 ```
 
-For the Deno example (imports `npm:lifxlan` from the registry):
+For the Deno example (imports `lifxlan` from the npm registry, so it needs 1.0 or one of its release candidates to be published):
 
 ```bash
 deno run --allow-net --unstable-net examples/deno-discover.ts
@@ -31,7 +31,7 @@ deno run --allow-net --unstable-net examples/deno-discover.ts
 ## Running in your own project
 
 ```bash
-npm install lifxlan
+npm install lifxlan@rc
 ```
 
 Copy any example into your project and run it — the imports work as-is.
