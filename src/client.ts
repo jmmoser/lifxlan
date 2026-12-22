@@ -201,6 +201,12 @@ function registerHandler(
         return;
       }
 
+      // decode and onResponse are caller code and may have aborted the signal
+      // or disposed the client. This exchange is then over and its sequence
+      // number free: completing it again would drop the handler of whichever
+      // send() has taken that number since.
+      if (settled) return;
+
       receivedResponse = true;
       checkForCompletion();
     },
